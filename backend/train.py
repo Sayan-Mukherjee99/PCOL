@@ -1,10 +1,11 @@
-"""Download the SPH planetary collision dataset and train Orbital Impact ML models."""
+"""Download the SPH planetary collision datasets and train Orbital Impact ML models."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Sequence
 
 import joblib
 import numpy as np
@@ -15,19 +16,17 @@ from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
 from xgboost import XGBClassifier, XGBRegressor
 
-DATASET_URL = (
-    "https://raw.githubusercontent.com/JingyaoDOU/PlanetCollisionDataset/"
-    "main/dataset/datasetL.csv"
-)
-DATASET_FALLBACK_URL = (
-    "https://raw.githubusercontent.com/JingyaoDOU/PlanetCollisionDataset/"
-    "master/dataset/datasetL.csv"
-)
+DATASET_FILENAMES = ("datasetL.csv", "datasetC.csv", "datasetS.csv")
+DATASET_BRANCHES = ("master", "main")
+DATASET_BASE_URL = "https://raw.githubusercontent.com/JingyaoDOU/PlanetCollisionDataset"
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 DATASET_PATH = DATA_DIR / "datasetL.csv"
 MODELS_DIR = BASE_DIR / "models"
+
+DEFAULT_CORE_FRACTION = 0.3
+DEFAULT_SPIN_RATE = 0.0
 
 REQUIRED_COLUMNS = [
     "M_tar",
@@ -37,23 +36,38 @@ REQUIRED_COLUMNS = [
     "targ_ratio_lr",
     "imp_ratio_slr",
 ]
-FEATURE_COLUMNS = ["M_tar", "gamma", "b", "v_mutual"]
+FEATURE_COLUMNS = [
+    "M_tar",
+    "gamma",
+    "b",
+    "v_mutual",
+    "core_fraction",
+    "spin_rate",
+]
 TARGET_COLUMNS = [
     "largest_remnant_mass",
     "second_remnant_mass",
     "debris_mass_fraction",
+    "largest_remnant_iron_fraction",
 ]
 RANDOM_STATE = 42
 
 
-def download_dataset(url: str = DATASET_URL, dest: Path = DATASET_PATH) -> Path:
-    """Download the SPH collision dataset if it does not already exist locally."""
+def _candidate_urls_for_file(filename: str) -> list[str]:
+    return [
+        f"{DATASET_BASE_URL}/{branch}/dataset/{filename}"
+        for branch in DATASET_BRANCHES
+    ]
+
+
+def download_dataset(url: str | None = None, dest: Path = DATASET_PATH) -> Path:
+    """Download a single SPH collision dataset if it does not already exist locally."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists() and dest.stat().st_size > 0:
         print(f"Dataset already present at {dest} ({dest.stat().st_size:,} bytes).")
         return dest
 
-    candidate_urls = [url] if url != DATASET_URL else [url, DATASET_FALLBACK_URL]
+    candidate_urls = [url] if url else _candidate_urls_for_file(dest.name)
     last_error: Exception | None = None
     for candidate in candidate_urls:
         print(f"Downloading SPH dataset from {candidate} -> {dest} ...")
@@ -63,15 +77,46 @@ def download_dataset(url: str = DATASET_URL, dest: Path = DATASET_PATH) -> Path:
             dest.write_bytes(response.content)
             print(f"Downloaded {dest.stat().st_size:,} bytes.")
             return dest
-        except requests.HTTPError as exc:
+        except requests.RequestException as exc:
             last_error = exc
-            if exc.response is not None and exc.response.status_code == 404:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            if status_code == 404:
                 print(f"404 at {candidate}; trying fallback branch...")
                 continue
-            raise
+            print(f"Download failed at {candidate}: {exc}")
 
     assert last_error is not None
     raise last_error
+
+
+def download_datasets(
+    data_dir: Path = DATA_DIR,
+    filenames: Sequence[str] = DATASET_FILENAMES,
+) -> list[Path]:
+    """Download or locate all SPH collision datasets, gracefully handling offline fallback."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    available_paths: list[Path] = []
+    errors: list[str] = []
+
+    for filename in filenames:
+        dest = data_dir / filename
+        if dest.exists() and dest.stat().st_size > 0:
+            print(f"Dataset already present at {dest} ({dest.stat().st_size:,} bytes).")
+            available_paths.append(dest)
+            continue
+
+        try:
+            downloaded = download_dataset(dest=dest)
+            available_paths.append(downloaded)
+        except Exception as exc:
+            errors.append(f"{filename}: {exc}")
+            print(f"Warning: could not fetch {filename} ({exc}); skipping if other data exists.")
+
+    if not available_paths:
+        details = "; ".join(errors) if errors else "no CSV files found"
+        raise RuntimeError(f"No SPH datasets available in {data_dir}: {details}")
+
+    return available_paths
 
 
 def classify_collision_regime(row: pd.Series) -> str:
@@ -89,26 +134,82 @@ def classify_collision_regime(row: pd.Series) -> str:
     return "Partial Accretion"
 
 
-def load_and_prepare_data(dataset_path: Path = DATASET_PATH) -> pd.DataFrame:
-    """Load datasetL.csv, validate schema, clean nulls, and compute targets."""
-    raw_df = pd.read_csv(dataset_path)
-    print(f"Raw dataset shape: {raw_df.shape}")
-    print("Dataset columns & dtypes:")
-    for col in raw_df.columns:
-        print(f"  - {col}: {raw_df[col].dtype}")
+def _extract_numeric_with_default(
+    df: pd.DataFrame,
+    candidate_columns: Sequence[str],
+    default_value: float,
+) -> pd.Series:
+    """Return numeric column from first matching candidate name, defaulting missing/NaN values."""
+    for col in candidate_columns:
+        if col in df.columns:
+            series = pd.to_numeric(df[col], errors="coerce")
+            return series.fillna(default_value).astype(np.float64)
+    return pd.Series(default_value, index=df.index, dtype=np.float64)
 
+
+def _prepare_single_dataframe(raw_df: pd.DataFrame, source_name: str) -> pd.DataFrame:
     missing_cols = [col for col in REQUIRED_COLUMNS if col not in raw_df.columns]
     if missing_cols:
-        raise ValueError(f"Dataset missing required columns: {missing_cols}")
+        raise ValueError(f"{source_name} missing required columns: {missing_cols}")
 
     df = raw_df.dropna(subset=REQUIRED_COLUMNS).copy()
     for col in REQUIRED_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=REQUIRED_COLUMNS).reset_index(drop=True)
 
-    print(f"Cleaned dataset rows (after dropping NaNs in required columns): {len(df):,}")
-    print("\nRequired schema summary:")
-    print(df[REQUIRED_COLUMNS].describe().round(4).to_string())
+    df["core_fraction"] = _extract_numeric_with_default(
+        df, ("core_fraction", "ztarg"), DEFAULT_CORE_FRACTION
+    )
+    df["spin_rate"] = _extract_numeric_with_default(
+        df, ("spin_rate", "spin_speed"), DEFAULT_SPIN_RATE
+    )
+
+    if "largest_remnant_iron_fraction" in df.columns:
+        raw_z_lr = pd.to_numeric(df["largest_remnant_iron_fraction"], errors="coerce")
+    elif "Z_lr" in df.columns:
+        raw_z_lr = pd.to_numeric(df["Z_lr"], errors="coerce")
+    else:
+        raw_z_lr = df["core_fraction"]
+
+    df["largest_remnant_iron_fraction"] = np.clip(
+        raw_z_lr.fillna(df["core_fraction"]).to_numpy(dtype=np.float64),
+        0.0,
+        1.0,
+    )
+    df["dataset_source"] = source_name
+    return df
+
+
+def load_and_prepare_data(
+    dataset_paths: Path | Sequence[Path] | None = None,
+) -> pd.DataFrame:
+    """Load and merge SPH dataset CSVs, normalize columns, and compute ML targets."""
+    if dataset_paths is None:
+        paths = [
+            DATA_DIR / name
+            for name in DATASET_FILENAMES
+            if (DATA_DIR / name).exists() and (DATA_DIR / name).stat().st_size > 0
+        ]
+        if not paths:
+            raise FileNotFoundError(f"No dataset CSV files found in {DATA_DIR}")
+    elif isinstance(dataset_paths, Path):
+        paths = [dataset_paths]
+    else:
+        paths = list(dataset_paths)
+
+    prepared_frames: list[pd.DataFrame] = []
+    for path in paths:
+        raw_df = pd.read_csv(path)
+        print(f"Loaded {path.name}: raw shape {raw_df.shape}")
+        prepared = _prepare_single_dataframe(raw_df, path.name)
+        print(f"  Cleaned {path.name}: {len(prepared):,} rows")
+        prepared_frames.append(prepared)
+
+    df = pd.concat(prepared_frames, ignore_index=True)
+    print(f"\nMerged dataset rows: {len(df):,} across {len(paths)} file(s)")
+    print("\nFeature & target input summary:")
+    summary_cols = REQUIRED_COLUMNS + ["core_fraction", "spin_rate", "largest_remnant_iron_fraction"]
+    print(df[summary_cols].describe().round(4).to_string())
 
     df["collision_regime"] = df.apply(classify_collision_regime, axis=1)
 
@@ -202,8 +303,15 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
     joblib.dump(regressor, regressor_path)
     joblib.dump(label_encoder, encoder_path)
 
+    dataset_files = (
+        sorted(df["dataset_source"].astype(str).unique().tolist())
+        if "dataset_source" in df.columns
+        else list(DATASET_FILENAMES)
+    )
+
     metrics = {
         "dataset_row_count": int(len(df)),
+        "dataset_files": dataset_files,
         "train_row_count": int(len(X_train)),
         "validation_row_count": int(len(X_test)),
         "features": FEATURE_COLUMNS,
@@ -236,8 +344,8 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
 
 
 def main() -> None:
-    dataset_path = download_dataset()
-    df = load_and_prepare_data(dataset_path)
+    dataset_paths = download_datasets()
+    df = load_and_prepare_data(dataset_paths)
     train_and_save_models(df)
 
 

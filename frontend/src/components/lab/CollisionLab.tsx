@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { Activity, CheckCircle2, Loader2, Play, Sparkles } from "lucide-react";
+import { CoreEnrichmentMeter } from "./CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "./CopyShareLinkButton";
 import type { CollisionSimulationController } from "../../hooks/useCollisionSimulation";
 import { getPresetShortLabel } from "../../lib/presets";
@@ -210,7 +211,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
               </span>
             </div>
 
-            <div className="space-y-5">
+            <div className="space-y-4">
               <SliderRow
                 id="slider-target-mass"
                 label="Target Mass"
@@ -254,6 +255,28 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 unit="deg"
                 decimals={0}
                 onChange={(v) => updateParam("impact_angle_deg", v)}
+              />
+              <SliderRow
+                id="slider-core-fraction"
+                label="Initial Core Fraction"
+                value={params.initial_core_fraction ?? 0.3}
+                min={0.1}
+                max={0.7}
+                step={0.05}
+                unit="Z_tar"
+                decimals={2}
+                onChange={(v) => updateParam("initial_core_fraction", v)}
+              />
+              <SliderRow
+                id="slider-spin-rate"
+                label="Spin Rate"
+                value={params.spin_rate ?? 0.0}
+                min={0.0}
+                max={0.8}
+                step={0.05}
+                unit="ω/ω_c"
+                decimals={2}
+                onChange={(v) => updateParam("spin_rate", v)}
               />
             </div>
           </div>
@@ -433,6 +456,14 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   className="h-full rounded-full bg-[#FF9F0A]"
                 />
               </div>
+            </div>
+
+            <div className="pt-3 border-t border-black/[0.06]">
+              <CoreEnrichmentMeter
+                ironFraction={prediction?.largest_remnant_iron_fraction ?? null}
+                initialCoreFraction={params.initial_core_fraction ?? 0.3}
+                isSuperMercury={prediction?.super_mercury_candidate ?? false}
+              />
             </div>
           </div>
         </div>

@@ -13,7 +13,7 @@ import joblib
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
@@ -53,6 +53,30 @@ class PredictRequest(BaseModel):
         description="Impact angle in degrees (0 = head-on, 90 = grazing).",
         examples=[45.0],
     )
+    initial_core_fraction: float = Field(
+        default=0.3,
+        ge=0.1,
+        le=0.7,
+        description="Target initial iron core mass fraction (0.1 to 0.7).",
+        examples=[0.3],
+    )
+    spin_rate: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.8,
+        description="Pre-impact normalized spin rate (0.0 to 0.8).",
+        examples=[0.0],
+    )
+
+    @field_validator("initial_core_fraction", mode="before")
+    @classmethod
+    def _default_core_fraction(cls, value: Any) -> Any:
+        return 0.3 if value is None else value
+
+    @field_validator("spin_rate", mode="before")
+    @classmethod
+    def _default_spin_rate(cls, value: Any) -> Any:
+        return 0.0 if value is None else value
 
 
 class PredictResponse(BaseModel):
@@ -63,6 +87,8 @@ class PredictResponse(BaseModel):
     largest_remnant_mass: float
     second_remnant_mass: float
     debris_mass_fraction: float
+    largest_remnant_iron_fraction: float
+    super_mercury_candidate: bool
     escape_velocity_kms: float
     v_mutual: float
     impact_parameter_b: float
@@ -79,6 +105,8 @@ class PresetScenario(BaseModel):
     projectile_mass: float
     impact_velocity_kms: float
     impact_angle_deg: float
+    initial_core_fraction: float = 0.3
+    spin_rate: float = 0.0
 
 
 class PresetsResponse(BaseModel):
@@ -205,6 +233,7 @@ def health() -> HealthResponse:
             "train_row_count": metrics.get("train_row_count"),
             "validation_row_count": metrics.get("validation_row_count"),
             "regime_classes": metrics.get("regime_classes"),
+            "dataset_files": metrics.get("dataset_files"),
             "trained_at_utc": metrics.get("trained_at_utc"),
         },
     )
@@ -231,8 +260,13 @@ def predict(payload: PredictRequest) -> PredictResponse:
     gamma = m_imp / m_tar
     b = math.sin(math.radians(payload.impact_angle_deg))
     v_mutual = payload.impact_velocity_kms / v_esc
+    core_fraction = float(np.clip(payload.initial_core_fraction, 0.1, 0.7))
+    spin_rate = float(np.clip(payload.spin_rate, 0.0, 0.8))
 
-    features = np.array([[m_tar, gamma, b, v_mutual]], dtype=np.float32)
+    features = np.array(
+        [[m_tar, gamma, b, v_mutual, core_fraction, spin_rate]],
+        dtype=np.float32,
+    )
 
     class_probs = classifier.predict_proba(features)[0]
     best_idx = int(np.argmax(class_probs))
@@ -246,6 +280,13 @@ def predict(payload: PredictRequest) -> PredictResponse:
     largest_remnant_mass = max(0.0, float(reg_pred[0]))
     second_remnant_mass = max(0.0, float(reg_pred[1]))
     debris_mass_fraction = float(np.clip(reg_pred[2], 0.0, 1.0))
+    largest_remnant_iron_fraction = (
+        float(np.clip(reg_pred[3], 0.0, 1.0))
+        if len(reg_pred) >= 4
+        else core_fraction
+    )
+    rounded_iron_fraction = round(largest_remnant_iron_fraction, 6)
+    super_mercury_candidate = rounded_iron_fraction > 0.55
 
     return PredictResponse(
         regime=predicted_regime,
@@ -253,6 +294,8 @@ def predict(payload: PredictRequest) -> PredictResponse:
         largest_remnant_mass=round(largest_remnant_mass, 6),
         second_remnant_mass=round(second_remnant_mass, 6),
         debris_mass_fraction=round(debris_mass_fraction, 6),
+        largest_remnant_iron_fraction=rounded_iron_fraction,
+        super_mercury_candidate=super_mercury_candidate,
         escape_velocity_kms=round(v_esc, 6),
         v_mutual=round(v_mutual, 6),
         impact_parameter_b=round(b, 6),

@@ -7,6 +7,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
+import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
@@ -99,10 +100,14 @@ export function DashboardPage() {
       "Projectile_Mass_M_earth",
       "Impact_Velocity_kms",
       "Impact_Angle_deg",
+      "Initial_Core_Fraction",
+      "Spin_Rate",
       "Regime",
       "Largest_Remnant_M_earth",
       "Second_Remnant_M_earth",
       "Debris_Fraction",
+      "Largest_Remnant_Iron_Fraction",
+      "Super_Mercury_Candidate",
       "Escape_Velocity_kms",
       "Normalized_Velocity_v_vesc",
       "Impact_Parameter_b",
@@ -115,10 +120,14 @@ export function DashboardPage() {
       item.inputs.projectile_mass.toFixed(3),
       item.inputs.impact_velocity_kms.toFixed(2),
       item.inputs.impact_angle_deg.toFixed(1),
+      (item.inputs.initial_core_fraction ?? 0.3).toFixed(2),
+      (item.inputs.spin_rate ?? 0.0).toFixed(2),
       `"${item.result.regime}"`,
       item.result.largest_remnant_mass.toFixed(4),
       item.result.second_remnant_mass.toFixed(4),
       item.result.debris_mass_fraction.toFixed(4),
+      item.result.largest_remnant_iron_fraction.toFixed(4),
+      item.result.super_mercury_candidate ? "true" : "false",
       item.result.escape_velocity_kms.toFixed(3),
       item.result.v_mutual.toFixed(4),
       item.result.impact_parameter_b.toFixed(4),
@@ -252,6 +261,28 @@ export function DashboardPage() {
               unit="deg"
               decimals={0}
               onChange={(v) => updateParam("impact_angle_deg", v)}
+            />
+            <SliderRow
+              id="dash-core-fraction"
+              label="Initial Core Fraction"
+              value={params.initial_core_fraction ?? 0.3}
+              min={0.1}
+              max={0.7}
+              step={0.05}
+              unit="Z_tar"
+              decimals={2}
+              onChange={(v) => updateParam("initial_core_fraction", v)}
+            />
+            <SliderRow
+              id="dash-spin-rate"
+              label="Spin Rate"
+              value={params.spin_rate ?? 0.0}
+              min={0.0}
+              max={0.8}
+              step={0.05}
+              unit="ω/ω_c"
+              decimals={2}
+              onChange={(v) => updateParam("spin_rate", v)}
             />
           </div>
         </div>
@@ -387,12 +418,21 @@ export function DashboardPage() {
             />
           </div>
 
-          <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-center">
+          <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-between gap-4">
             <PhaseSpacePlot
               params={params}
               prediction={prediction}
               compact
             />
+
+            <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
+              <CoreEnrichmentMeter
+                ironFraction={prediction?.largest_remnant_iron_fraction ?? null}
+                initialCoreFraction={params.initial_core_fraction ?? 0.3}
+                isSuperMercury={prediction?.super_mercury_candidate ?? false}
+                compact
+              />
+            </div>
           </div>
         </section>
 
