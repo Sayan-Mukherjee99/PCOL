@@ -12,6 +12,8 @@ export const DEFAULT_PARAMS: PredictRequest = {
   projectile_mass: 0.13,
   impact_velocity_kms: 11.5,
   impact_angle_deg: 45,
+  initial_core_fraction: 0.3,
+  spin_rate: 0.0,
 };
 
 export type SimulationPhase = "idle" | "approaching" | "post_impact";
@@ -102,6 +104,8 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
             projectile_mass: first.projectile_mass,
             impact_velocity_kms: first.impact_velocity_kms,
             impact_angle_deg: first.impact_angle_deg,
+            initial_core_fraction: first.initial_core_fraction ?? 0.3,
+            spin_rate: first.spin_rate ?? 0.0,
           };
           setParams(initial);
           void runPrediction(initial, false);
@@ -148,6 +152,8 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         projectile_mass: preset.projectile_mass,
         impact_velocity_kms: preset.impact_velocity_kms,
         impact_angle_deg: preset.impact_angle_deg,
+        initial_core_fraction: preset.initial_core_fraction ?? 0.3,
+        spin_rate: preset.spin_rate ?? 0.0,
       };
 
       if (animFrameRef.current !== null) {
@@ -161,6 +167,11 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         const elapsed = Math.min(1, (now - startTime) / durationMs);
         // Apple ease-out cubic
         const ease = 1 - Math.pow(1 - elapsed, 3);
+
+        const startCore = start.initial_core_fraction ?? 0.3;
+        const targetCore = target.initial_core_fraction ?? 0.3;
+        const startSpin = start.spin_rate ?? 0.0;
+        const targetSpin = target.spin_rate ?? 0.0;
 
         setParams({
           target_mass: Number(
@@ -183,6 +194,12 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
               start.impact_angle_deg +
               (target.impact_angle_deg - start.impact_angle_deg) * ease
             ).toFixed(0)
+          ),
+          initial_core_fraction: Number(
+            (startCore + (targetCore - startCore) * ease).toFixed(2)
+          ),
+          spin_rate: Number(
+            (startSpin + (targetSpin - startSpin) * ease).toFixed(2)
           ),
         });
 
@@ -208,6 +225,12 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
           projectile_mass: matchedPreset.projectile_mass,
           impact_velocity_kms: matchedPreset.impact_velocity_kms,
           impact_angle_deg: matchedPreset.impact_angle_deg,
+          initial_core_fraction:
+            matchedPreset.initial_core_fraction ??
+            paramsRef.current.initial_core_fraction ??
+            0.3,
+          spin_rate:
+            matchedPreset.spin_rate ?? paramsRef.current.spin_rate ?? 0.0,
         }
       : paramsRef.current;
 
