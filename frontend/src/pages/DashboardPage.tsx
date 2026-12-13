@@ -1,0 +1,512 @@
+import { useCallback, useState } from "react";
+import {
+  CheckCircle2,
+  Download,
+  Loader2,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+} from "lucide-react";
+import { SliderRow } from "../components/lab/CollisionLab";
+import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
+import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
+import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
+import type { PredictRequest, PredictResponse } from "../types/api";
+
+interface SimulationRunEntry {
+  id: string;
+  timestamp: string;
+  source: string;
+  inputs: PredictRequest;
+  result: PredictResponse;
+}
+
+const REGIME_PILL_STYLES: Record<string, string> = {
+  "Perfect Merger":
+    "bg-[#34C759]/12 text-[#1F7A35] border-[#34C759]/25",
+  "Partial Accretion":
+    "bg-[#0071E3]/12 text-[#005BB5] border-[#0071E3]/25",
+  "Hit-and-Run":
+    "bg-[#FF9F0A]/14 text-[#A85A00] border-[#FF9F0A]/30",
+  "Catastrophic Disruption":
+    "bg-[#FF3B30]/12 text-[#C41E16] border-[#FF3B30]/25",
+};
+
+const PRESET_SHORT_LABELS: Record<string, string> = {
+  "theia-impact": "Theia Impact",
+  "mercury-mantle-stripping": "Mercury Strip",
+  "super-earth-disruption": "Super-Earth",
+  "gentle-accretion": "Gentle Merger",
+};
+
+export function DashboardPage() {
+  const [history, setHistory] = useState<SimulationRunEntry[]>([]);
+
+  const handlePredictSuccess = useCallback(
+    (
+      input: PredictRequest,
+      result: PredictResponse,
+      sourceLabel: string,
+      isSimulatedRun: boolean
+    ) => {
+      if (!isSimulatedRun) return;
+
+      const entry: SimulationRunEntry = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        }),
+        source: sourceLabel,
+        inputs: { ...input },
+        result,
+      };
+      setHistory((prev) => [entry, ...prev]);
+    },
+    []
+  );
+
+  const sim = useCollisionSimulation({
+    onPredictSuccess: handlePredictSuccess,
+  });
+
+  const {
+    presets,
+    activePresetId,
+    params,
+    prediction,
+    health,
+    isPredicting,
+    error,
+    simRunId,
+    simPhase,
+    setSimPhase,
+    updateParam,
+    selectPreset,
+    simulateImpact,
+    reloadParamsAndSimulate,
+  } = sim;
+
+  const totalMass = params.target_mass + params.projectile_mass;
+  const largestRemnant = prediction?.largest_remnant_mass ?? 0;
+  const debrisPct = (prediction?.debris_mass_fraction ?? 0) * 100;
+  const topProb = prediction
+    ? (prediction.regime_probabilities[prediction.regime] ?? 0) * 100
+    : 0;
+
+  const exportCsv = () => {
+    if (history.length === 0) return;
+    const headers = [
+      "Timestamp",
+      "Scenario",
+      "Target_Mass_M_earth",
+      "Projectile_Mass_M_earth",
+      "Impact_Velocity_kms",
+      "Impact_Angle_deg",
+      "Regime",
+      "Largest_Remnant_M_earth",
+      "Second_Remnant_M_earth",
+      "Debris_Fraction",
+      "Escape_Velocity_kms",
+      "Normalized_Velocity_v_vesc",
+      "Impact_Parameter_b",
+    ];
+
+    const rows = history.map((item) => [
+      item.timestamp,
+      `"${item.source.replace(/"/g, '""')}"`,
+      item.inputs.target_mass.toFixed(3),
+      item.inputs.projectile_mass.toFixed(3),
+      item.inputs.impact_velocity_kms.toFixed(2),
+      item.inputs.impact_angle_deg.toFixed(1),
+      `"${item.result.regime}"`,
+      item.result.largest_remnant_mass.toFixed(4),
+      item.result.second_remnant_mass.toFixed(4),
+      item.result.debris_mass_fraction.toFixed(4),
+      item.result.escape_velocity_kms.toFixed(3),
+      item.result.v_mutual.toFixed(4),
+      item.result.impact_parameter_b.toFixed(4),
+    ]);
+
+    const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join(
+      "\n"
+    );
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `orbital-impact-runs-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="flex flex-col lg:flex-row lg:h-[calc(100vh-3rem)] lg:overflow-hidden bg-white text-[#1D1D1F]">
+      {/* Left Fixed Sidebar (280px, #F5F5F7, border-r) */}
+      <aside className="w-full lg:w-[280px] shrink-0 bg-[#F5F5F7] border-b lg:border-b-0 lg:border-r border-black/[0.08] flex flex-col justify-between p-5 lg:overflow-y-auto">
+        <div className="space-y-6">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="h-4 w-4 text-[#0071E3]" />
+              <h1 className="text-[15px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                Mission Control
+              </h1>
+            </div>
+            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#6E6E73] border border-black/[0.06]">
+              XGBoost
+            </span>
+          </div>
+
+          {/* Preset Selector */}
+          <div className="space-y-2">
+            <label
+              htmlFor="dashboard-preset-select"
+              className="block text-[11px] font-semibold uppercase tracking-[0.05em] text-[#6E6E73]"
+            >
+              Astrophysical Preset
+            </label>
+            <select
+              id="dashboard-preset-select"
+              value={activePresetId}
+              onChange={(e) => {
+                const chosen = presets.find((p) => p.id === e.target.value);
+                if (chosen) selectPreset(chosen);
+              }}
+              className="w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#1D1D1F] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30"
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              {activePresetId === "custom" && (
+                <option value="custom">Custom Configuration</option>
+              )}
+            </select>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              {presets.map((preset) => {
+                const active = preset.id === activePresetId;
+                const shortLabel =
+                  PRESET_SHORT_LABELS[preset.id] ?? preset.name.split(" (")[0];
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => selectPreset(preset)}
+                    className={`whitespace-nowrap rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition-colors border ${
+                      active
+                        ? "bg-white text-[#1D1D1F] border-black/[0.08] shadow-sm"
+                        : "bg-transparent text-[#6E6E73] border-transparent hover:bg-white/60 hover:text-[#1D1D1F]"
+                    }`}
+                    title={preset.name}
+                  >
+                    {shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Parameter Sliders */}
+          <div className="space-y-4 pt-1 border-t border-black/[0.06]">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#6E6E73] pt-2">
+              Orbital Parameters
+            </p>
+
+            <SliderRow
+              id="dash-target-mass"
+              label="Target Mass"
+              value={params.target_mass}
+              min={0.1}
+              max={10.0}
+              step={0.05}
+              unit="M⊕"
+              decimals={2}
+              onChange={(v) => updateParam("target_mass", v)}
+            />
+            <SliderRow
+              id="dash-projectile-mass"
+              label="Projectile Mass"
+              value={params.projectile_mass}
+              min={0.01}
+              max={5.0}
+              step={0.01}
+              unit="M⊕"
+              decimals={2}
+              onChange={(v) => updateParam("projectile_mass", v)}
+            />
+            <SliderRow
+              id="dash-velocity"
+              label="Impact Velocity"
+              value={params.impact_velocity_kms}
+              min={5.0}
+              max={60.0}
+              step={0.5}
+              unit="km/s"
+              decimals={1}
+              onChange={(v) => updateParam("impact_velocity_kms", v)}
+            />
+            <SliderRow
+              id="dash-angle"
+              label="Impact Angle"
+              value={params.impact_angle_deg}
+              min={0}
+              max={90}
+              step={1}
+              unit="deg"
+              decimals={0}
+              onChange={(v) => updateParam("impact_angle_deg", v)}
+            />
+          </div>
+        </div>
+
+        {/* Bottom Sidebar Action + Health */}
+        <div className="mt-6 space-y-3 pt-4 border-t border-black/[0.06]">
+          {error && (
+            <p className="rounded-xl bg-[#FF3B30]/10 px-3 py-2 text-[11px] text-[#C41E16]">
+              {error}
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={simulateImpact}
+            disabled={isPredicting}
+            className="apple-pill-primary w-full h-10 text-[13px] font-medium gap-2 disabled:opacity-60"
+          >
+            {isPredicting ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Simulating...</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Run Simulation</span>
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center justify-between text-[11px] text-[#6E6E73]">
+            <span className="inline-flex items-center gap-1.5">
+              <CheckCircle2
+                className={`h-3.5 w-3.5 ${
+                  health ? "text-[#34C759]" : "text-[#6E6E73]"
+                }`}
+              />
+              <span>{health ? "API Connected" : "Connecting..."}</span>
+            </span>
+            {health && (
+              <span className="tabular-nums font-medium text-[#1D1D1F]">
+                {(health.validation_metrics.validation_accuracy * 100).toFixed(1)}% Acc
+              </span>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Workspace (bg-[#FFFFFF]) */}
+      <main className="flex-1 bg-white p-4 sm:p-5 lg:overflow-y-auto flex flex-col gap-4">
+        {/* Top KPI Strip: 4 Crisp Metric Cards */}
+        <section
+          aria-label="Key telemetry metrics"
+          className="grid grid-cols-2 xl:grid-cols-4 gap-3.5"
+        >
+          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+            <p className="text-[11px] font-medium text-[#6E6E73]">
+              Predicted Outcome
+            </p>
+            <div className="mt-1.5 flex items-center justify-between gap-2">
+              <p className="truncate text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {prediction?.regime ?? "—"}
+              </p>
+              {prediction && (
+                <span className="tabular-nums text-[12px] font-semibold text-[#0071E3]">
+                  {topProb.toFixed(1)}%
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+            <p className="text-[11px] font-medium text-[#6E6E73]">
+              Largest Remnant Mass
+            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {prediction ? `${largestRemnant.toFixed(3)} M⊕` : "—"}
+              </p>
+              <span className="tabular-nums text-[11px] text-[#6E6E73]">
+                {totalMass > 0 && prediction
+                  ? `${((largestRemnant / totalMass) * 100).toFixed(1)}% M_tot`
+                  : ""}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+            <p className="text-[11px] font-medium text-[#6E6E73]">
+              Ejected Debris %
+            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {prediction ? `${debrisPct.toFixed(1)}%` : "—"}
+              </p>
+              <span className="tabular-nums text-[11px] text-[#6E6E73]">
+                {prediction
+                  ? `${(totalMass * prediction.debris_mass_fraction).toFixed(3)} M⊕`
+                  : ""}
+              </span>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+            <p className="text-[11px] font-medium text-[#6E6E73]">
+              Energy Ratio v / v_esc
+            </p>
+            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+              <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                {prediction ? `${prediction.v_mutual.toFixed(3)}×` : "—"}
+              </p>
+              <span className="tabular-nums text-[11px] text-[#6E6E73]">
+                {prediction
+                  ? `v_esc ${prediction.escape_velocity_kms.toFixed(1)} km/s`
+                  : ""}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Middle Split Row: 3D Collision Viewport (60%) + Live Phase Space Plot (40%) */}
+        <section className="grid grid-cols-1 lg:grid-cols-10 gap-4 items-stretch">
+          <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[380px]">
+            <CollisionViewport3D
+              params={params}
+              prediction={prediction}
+              simRunId={simRunId}
+              simPhase={simPhase}
+              onPhaseChange={setSimPhase}
+            />
+          </div>
+
+          <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-center">
+            <PhaseSpacePlot
+              params={params}
+              prediction={prediction}
+              compact
+            />
+          </div>
+        </section>
+
+        {/* Bottom Simulation Run History Table */}
+        <section className="rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3.5">
+            <div>
+              <h2 className="text-[16px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                Simulation Run History
+              </h2>
+              <p className="text-[12px] text-[#6E6E73]">
+                {history.length}{" "}
+                {history.length === 1 ? "run logged" : "runs logged"} in this
+                session
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={exportCsv}
+              disabled={history.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-colors disabled:opacity-45"
+            >
+              <Download className="h-3.5 w-3.5 text-[#0071E3]" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl bg-white border border-black/[0.06]">
+            <table className="w-full text-left border-collapse text-[12px]">
+              <thead>
+                <tr className="border-b border-black/[0.06] text-[11px] font-semibold text-[#6E6E73]">
+                  <th className="py-2.5 px-3.5">Time</th>
+                  <th className="py-2.5 px-3.5">Scenario</th>
+                  <th className="py-2.5 px-3.5">Inputs (M_tar / M_imp / v / θ)</th>
+                  <th className="py-2.5 px-3.5">Regime</th>
+                  <th className="py-2.5 px-3.5">Remnant (M_lr)</th>
+                  <th className="py-2.5 px-3.5">Debris</th>
+                  <th className="py-2.5 px-3.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-black/[0.05]">
+                {history.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
+                      className="py-6 text-center text-[12px] text-[#6E6E73]"
+                    >
+                      Run a simulation to record telemetry snapshots here.
+                    </td>
+                  </tr>
+                ) : (
+                  history.map((entry) => {
+                    const pillClass =
+                      REGIME_PILL_STYLES[entry.result.regime] ??
+                      "bg-[#F5F5F7] text-[#1D1D1F] border-black/10";
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="hover:bg-[#F5F5F7]/60 transition-colors"
+                      >
+                        <td className="py-2.5 px-3.5 tabular-nums text-[#6E6E73] whitespace-nowrap">
+                          {entry.timestamp}
+                        </td>
+                        <td className="py-2.5 px-3.5 font-medium text-[#1D1D1F] max-w-[190px] truncate">
+                          {entry.source}
+                        </td>
+                        <td className="py-2.5 px-3.5 tabular-nums text-[#1D1D1F] whitespace-nowrap">
+                          {entry.inputs.target_mass.toFixed(2)} M⊕ ·{" "}
+                          {entry.inputs.projectile_mass.toFixed(2)} M⊕ ·{" "}
+                          {entry.inputs.impact_velocity_kms.toFixed(1)} km/s ·{" "}
+                          {entry.inputs.impact_angle_deg.toFixed(0)}°
+                        </td>
+                        <td className="py-2.5 px-3.5 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${pillClass}`}
+                          >
+                            {entry.result.regime}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3.5 tabular-nums font-medium text-[#1D1D1F] whitespace-nowrap">
+                          {entry.result.largest_remnant_mass.toFixed(3)} M⊕
+                        </td>
+                        <td className="py-2.5 px-3.5 tabular-nums text-[#6E6E73] whitespace-nowrap">
+                          {(entry.result.debris_mass_fraction * 100).toFixed(1)}%
+                        </td>
+                        <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              reloadParamsAndSimulate(
+                                entry.inputs,
+                                entry.source
+                              )
+                            }
+                            className="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] hover:bg-[#E5E5EA] px-2.5 py-1 text-[11px] font-medium text-[#0071E3] transition-colors"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>Reload</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

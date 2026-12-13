@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { fetchHealth, fetchPresets, predictCollision } from "../lib/api";
+import type {
+  HealthResponse,
+  PredictRequest,
+  PredictResponse,
+  PresetScenario,
+} from "../types/api";
+
+export const DEFAULT_PARAMS: PredictRequest = {
+  target_mass: 0.9,
+  projectile_mass: 0.13,
+  impact_velocity_kms: 11.5,
+  impact_angle_deg: 45,
+};
+
+export type SimulationPhase = "idle" | "approaching" | "post_impact";
+
+export interface UseCollisionSimulationOptions {
+  onPredictSuccess?: (
+    input: PredictRequest,
+    result: PredictResponse,
+    sourceLabel: string,
+    isSimulatedRun: boolean
+  ) => void;
+}
+
+export function useCollisionSimulation(options?: UseCollisionSimulationOptions) {
+  const [presets, setPresets] = useState<PresetScenario[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string>("theia-impact");
+  const [params, setParams] = useState<PredictRequest>(DEFAULT_PARAMS);
+  const [prediction, setPrediction] = useState<PredictResponse | null>(null);
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [isPredicting, setIsPredicting] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [simRunId, setSimRunId] = useState<number>(0);
+  const [simPhase, setSimPhase] = useState<SimulationPhase>("idle");
+
+  const animFrameRef = useRef<number | null>(null);
+  const predictAbortRef = useRef<AbortController | null>(null);
+  const paramsRef = useRef<PredictRequest>(params);
+  paramsRef.current = params;
+  const onPredictSuccessRef = useRef(options?.onPredictSuccess);
+  onPredictSuccessRef.current = options?.onPredictSuccess;
+  const activePresetIdRef = useRef(activePresetId);
+  activePresetIdRef.current = activePresetId;
+
+  const runPrediction = useCallback(
+    async (
+      input: PredictRequest,
+      triggerAnimation: boolean,
+      sourceLabel?: string
+    ) => {
+      predictAbortRef.current?.abort();
+      const controller = new AbortController();
+      predictAbortRef.current = controller;
+
+      setIsPredicting(true);
+      setError(null);
+
+      try {
+        const result = await predictCollision(input, controller.signal);
+        setPrediction(result);
+        onPredictSuccessRef.current?.(
+          input,
+          result,
+          sourceLabel ?? activePresetIdRef.current,
+          triggerAnimation
+        );
+        if (triggerAnimation) {
+          setSimPhase("approaching");
+          setSimRunId((prev) => prev + 1);
+        }
+      } catch (err) {
+        if ((err as Error).name !== "AbortError") {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to reach Orbital Impact API."
+          );
+        }
+      } finally {
+        setIsPredicting(false);
+      }
+    },
+    []
+  );
+
+  // Hydrate presets, health badge, and initial prediction on mount
+  useEffect(() => {
+    const controller = new AbortController();
+
+    fetchPresets(controller.signal)
+      .then((res) => {
+        setPresets(res.presets);
+        if (res.presets.length > 0) {
+          const first = res.presets[0];
+          setActivePresetId(first.id);
+          const initial: PredictRequest = {
+            target_mass: first.target_mass,
+            projectile_mass: first.projectile_mass,
+            impact_velocity_kms: first.impact_velocity_kms,
+            impact_angle_deg: first.impact_angle_deg,
+          };
+          setParams(initial);
+          void runPrediction(initial, false);
+        }
+      })
+      .catch(() => {
+        void runPrediction(DEFAULT_PARAMS, false);
+      });
+
+    fetchHealth(controller.signal)
+      .then((res) => setHealth(res))
+      .catch(() => {});
+
+    return () => {
+      controller.abort();
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+      predictAbortRef.current?.abort();
+    };
+  }, [runPrediction]);
+
+  const updateParam = useCallback(
+    <K extends keyof PredictRequest>(key: K, value: PredictRequest[K]) => {
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      setActivePresetId("custom");
+      setSimPhase("idle");
+      setParams((prev) => ({ ...prev, [key]: value }));
+    },
+    []
+  );
+
+  const selectPreset = useCallback(
+    (preset: PresetScenario) => {
+      setActivePresetId(preset.id);
+      setSimPhase("idle");
+
+      const start = { ...paramsRef.current };
+      const target: PredictRequest = {
+        target_mass: preset.target_mass,
+        projectile_mass: preset.projectile_mass,
+        impact_velocity_kms: preset.impact_velocity_kms,
+        impact_angle_deg: preset.impact_angle_deg,
+      };
+
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+
+      const durationMs = 420;
+      const startTime = performance.now();
+
+      const step = (now: number) => {
+        const elapsed = Math.min(1, (now - startTime) / durationMs);
+        // Apple ease-out cubic
+        const ease = 1 - Math.pow(1 - elapsed, 3);
+
+        setParams({
+          target_mass: Number(
+            (start.target_mass + (target.target_mass - start.target_mass) * ease).toFixed(2)
+          ),
+          projectile_mass: Number(
+            (
+              start.projectile_mass +
+              (target.projectile_mass - start.projectile_mass) * ease
+            ).toFixed(2)
+          ),
+          impact_velocity_kms: Number(
+            (
+              start.impact_velocity_kms +
+              (target.impact_velocity_kms - start.impact_velocity_kms) * ease
+            ).toFixed(1)
+          ),
+          impact_angle_deg: Number(
+            (
+              start.impact_angle_deg +
+              (target.impact_angle_deg - start.impact_angle_deg) * ease
+            ).toFixed(0)
+          ),
+        });
+
+        if (elapsed < 1) {
+          animFrameRef.current = requestAnimationFrame(step);
+        } else {
+          setParams(target);
+          animFrameRef.current = null;
+        }
+      };
+
+      animFrameRef.current = requestAnimationFrame(step);
+      void runPrediction(target, false, preset.name);
+    },
+    [runPrediction]
+  );
+
+  const simulateImpact = useCallback(() => {
+    const matchedPreset = presets.find((p) => p.id === activePresetIdRef.current);
+    const activeInput: PredictRequest = matchedPreset
+      ? {
+          target_mass: matchedPreset.target_mass,
+          projectile_mass: matchedPreset.projectile_mass,
+          impact_velocity_kms: matchedPreset.impact_velocity_kms,
+          impact_angle_deg: matchedPreset.impact_angle_deg,
+        }
+      : paramsRef.current;
+
+    if (matchedPreset && animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+      setParams(activeInput);
+    }
+
+    void runPrediction(
+      activeInput,
+      true,
+      matchedPreset?.name ?? "Custom Run"
+    );
+  }, [presets, runPrediction]);
+
+  const reloadParamsAndSimulate = useCallback(
+    (input: PredictRequest, label = "Reloaded Run") => {
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      setActivePresetId("custom");
+      setParams(input);
+      void runPrediction(input, true, label);
+    },
+    [runPrediction]
+  );
+
+  return {
+    presets,
+    activePresetId,
+    params,
+    prediction,
+    health,
+    isPredicting,
+    error,
+    simRunId,
+    simPhase,
+    setSimPhase,
+    updateParam,
+    selectPreset,
+    simulateImpact,
+    reloadParamsAndSimulate,
+  };
+}
+
+export type CollisionSimulationController = ReturnType<
+  typeof useCollisionSimulation
+>;
