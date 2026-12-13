@@ -890,7 +890,7 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
   }, [props.simRunId]);
 
   return (
-    <div className="relative h-[300px] sm:h-[400px] lg:h-full min-h-[300px] sm:min-h-[400px] lg:min-h-[430px] w-full bg-[#0B0D14] select-none">
+    <div className="relative h-[300px] sm:h-[400px] lg:h-full min-h-[300px] sm:min-h-[400px] lg:min-h-0 w-full bg-[#0B0D14] select-none">
       <ViewportErrorBoundary>
         <Canvas
           dpr={[1, 2]}
