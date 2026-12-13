@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import {
   CheckCircle2,
   Download,
+  GitMerge,
   Loader2,
   Play,
   RotateCcw,
@@ -19,6 +20,7 @@ interface SimulationRunEntry {
   id: string;
   timestamp: string;
   source: string;
+  chainIndex: number | null;
   inputs: PredictRequest;
   result: PredictResponse;
 }
@@ -42,7 +44,8 @@ export function DashboardPage() {
       input: PredictRequest,
       result: PredictResponse,
       sourceLabel: string,
-      isSimulatedRun: boolean
+      isSimulatedRun: boolean,
+      runChainIndex: number | null
     ) => {
       if (!isSimulatedRun) return;
 
@@ -54,6 +57,7 @@ export function DashboardPage() {
           second: "2-digit",
         }),
         source: sourceLabel,
+        chainIndex: runChainIndex,
         inputs: { ...input },
         result,
       };
@@ -76,11 +80,13 @@ export function DashboardPage() {
     error,
     simRunId,
     simPhase,
+    chainIndex,
     setSimPhase,
     updateParam,
     selectPreset,
     simulateImpact,
     reloadParamsAndSimulate,
+    chainRemnantToNextTarget,
   } = sim;
 
   const totalMass = params.target_mass + params.projectile_mass;
@@ -89,6 +95,12 @@ export function DashboardPage() {
   const topProb = prediction
     ? (prediction.regime_probabilities[prediction.regime] ?? 0) * 100
     : 0;
+  const canChainRemnant =
+    simPhase === "post_impact" &&
+    !isPredicting &&
+    prediction !== null &&
+    prediction.regime !== "Catastrophic Disruption" &&
+    prediction.largest_remnant_mass >= 0.05;
 
   const exportCsv = () => {
     if (history.length === 0) return;
@@ -148,8 +160,14 @@ export function DashboardPage() {
                 Mission Control
               </h1>
             </div>
-            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#6E6E73] border border-black/[0.06]">
-              XGBoost
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-medium border ${
+                chainIndex !== null
+                  ? "bg-[#0071E3]/10 text-[#0071E3] border-[#0071E3]/25 font-semibold"
+                  : "bg-white text-[#6E6E73] border-black/[0.06]"
+              }`}
+            >
+              {chainIndex !== null ? `Chain #${chainIndex}` : "XGBoost"}
             </span>
           </div>
 
@@ -340,6 +358,16 @@ export function DashboardPage() {
                   : ""}
               </span>
             </div>
+            {canChainRemnant && (
+              <button
+                type="button"
+                onClick={chainRemnantToNextTarget}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#0071E3] hover:bg-[#0077ED] px-2.5 py-1.5 text-[11px] font-medium text-white shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/40"
+              >
+                <GitMerge className="h-3.5 w-3.5 shrink-0" />
+                <span>Chain Remnant → Next Target</span>
+              </button>
+            )}
           </div>
 
           <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
@@ -457,8 +485,15 @@ export function DashboardPage() {
                         <td className="py-2.5 px-3.5 tabular-nums text-[#6E6E73] whitespace-nowrap">
                           {entry.timestamp}
                         </td>
-                        <td className="py-2.5 px-3.5 font-medium text-[#1D1D1F] max-w-[190px] truncate">
-                          {entry.source}
+                        <td className="py-2.5 px-3.5 font-medium text-[#1D1D1F] max-w-[220px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {entry.chainIndex !== null && (
+                              <span className="shrink-0 inline-flex items-center rounded-full bg-[#0071E3]/10 text-[#0071E3] border border-[#0071E3]/20 px-2 py-0.5 text-[10px] font-semibold">
+                                Chain #{entry.chainIndex}
+                              </span>
+                            )}
+                            <span className="truncate">{entry.source}</span>
+                          </div>
                         </td>
                         <td className="py-2.5 px-3.5 tabular-nums text-[#1D1D1F] whitespace-nowrap">
                           {entry.inputs.target_mass.toFixed(2)} M⊕ ·{" "}
@@ -485,7 +520,8 @@ export function DashboardPage() {
                             onClick={() =>
                               reloadParamsAndSimulate(
                                 entry.inputs,
-                                entry.source
+                                entry.source,
+                                entry.chainIndex
                               )
                             }
                             className="inline-flex items-center gap-1 rounded-full bg-[#F5F5F7] hover:bg-[#E5E5EA] px-2.5 py-1 text-[11px] font-medium text-[#0071E3] transition-colors"

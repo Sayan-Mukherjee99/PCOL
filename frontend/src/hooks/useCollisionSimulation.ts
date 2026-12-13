@@ -26,7 +26,8 @@ export interface UseCollisionSimulationOptions {
     input: PredictRequest,
     result: PredictResponse,
     sourceLabel: string,
-    isSimulatedRun: boolean
+    isSimulatedRun: boolean,
+    chainIndex: number | null
   ) => void;
 }
 
@@ -54,21 +55,27 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
 
   const [simRunId, setSimRunId] = useState<number>(0);
   const [simPhase, setSimPhase] = useState<SimulationPhase>("idle");
+  const [chainIndex, setChainIndex] = useState<number | null>(null);
 
   const animFrameRef = useRef<number | null>(null);
   const predictAbortRef = useRef<AbortController | null>(null);
   const paramsRef = useRef<PredictRequest>(params);
   paramsRef.current = params;
+  const predictionRef = useRef<PredictResponse | null>(prediction);
+  predictionRef.current = prediction;
   const onPredictSuccessRef = useRef(options?.onPredictSuccess);
   onPredictSuccessRef.current = options?.onPredictSuccess;
   const activePresetIdRef = useRef(activePresetId);
   activePresetIdRef.current = activePresetId;
+  const chainIndexRef = useRef<number | null>(chainIndex);
+  chainIndexRef.current = chainIndex;
 
   const runPrediction = useCallback(
     async (
       input: PredictRequest,
       triggerAnimation: boolean,
-      sourceLabel?: string
+      sourceLabel?: string,
+      explicitChainIndex?: number | null
     ) => {
       predictAbortRef.current?.abort();
       const controller = new AbortController();
@@ -84,7 +91,10 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
           input,
           result,
           sourceLabel ?? activePresetIdRef.current,
-          triggerAnimation
+          triggerAnimation,
+          explicitChainIndex !== undefined
+            ? explicitChainIndex
+            : chainIndexRef.current
         );
         if (triggerAnimation) {
           setSimPhase("approaching");
@@ -182,6 +192,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     (preset: PresetScenario) => {
       setActivePresetId(preset.id);
       setSimPhase("idle");
+      setChainIndex(null);
 
       const start = { ...paramsRef.current };
       const target: PredictRequest = {
@@ -268,17 +279,69 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
   }, [presets, runPrediction]);
 
   const reloadParamsAndSimulate = useCallback(
-    (input: PredictRequest, label = "Reloaded Run") => {
+    (
+      input: PredictRequest,
+      label = "Reloaded Run",
+      reloadedChainIndex: number | null = null
+    ) => {
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
         animFrameRef.current = null;
       }
       setActivePresetId("custom");
+      setChainIndex(reloadedChainIndex);
       setParams(input);
-      void runPrediction(input, true, label);
+      void runPrediction(input, true, label, reloadedChainIndex);
     },
     [runPrediction]
   );
+
+  const chainRemnantToNextTarget = useCallback(() => {
+    const currentPred = predictionRef.current;
+    if (
+      !currentPred ||
+      currentPred.regime === "Catastrophic Disruption" ||
+      currentPred.largest_remnant_mass < 0.05
+    ) {
+      return;
+    }
+
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+
+    const nextTargetMass = Number(
+      Math.min(10.0, Math.max(0.1, currentPred.largest_remnant_mass)).toFixed(2)
+    );
+    const nextCoreFraction =
+      currentPred.largest_remnant_iron_fraction !== undefined
+        ? Number(
+            Math.min(
+              0.7,
+              Math.max(0.1, currentPred.largest_remnant_iron_fraction)
+            ).toFixed(2)
+          )
+        : paramsRef.current.initial_core_fraction;
+
+    const nextInput: PredictRequest = {
+      ...paramsRef.current,
+      target_mass: nextTargetMass,
+      ...(nextCoreFraction !== undefined
+        ? { initial_core_fraction: nextCoreFraction }
+        : {}),
+    };
+
+    const nextChainNumber = (chainIndexRef.current ?? 1) + 1;
+
+    setActivePresetId("custom");
+    setChainIndex(nextChainNumber);
+    setSimPhase("idle");
+    setSimRunId(0);
+    setParams(nextInput);
+    syncUrlWithParams(nextInput);
+    void runPrediction(nextInput, false, `Chain #${nextChainNumber}`, nextChainNumber);
+  }, [runPrediction]);
 
   return {
     presets,
@@ -290,11 +353,13 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     error,
     simRunId,
     simPhase,
+    chainIndex,
     setSimPhase,
     updateParam,
     selectPreset,
     simulateImpact,
     reloadParamsAndSimulate,
+    chainRemnantToNextTarget,
   };
 }
 
