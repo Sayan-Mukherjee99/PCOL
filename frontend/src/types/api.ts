@@ -3,6 +3,12 @@ export interface PredictRequest {
   projectile_mass: number;
   impact_velocity_kms: number;
   impact_angle_deg: number;
+  orbital_inclination_deg?: number;
+  target_obliquity_deg?: number;
+  projectile_obliquity_deg?: number;
+  target_spin_crit?: number;
+  target_core_fraction?: number;
+  projectile_core_fraction?: number;
   initial_core_fraction?: number;
   spin_rate?: number;
 }
@@ -21,6 +27,8 @@ export interface PredictResponse {
   second_remnant_mass: number;
   debris_mass_fraction: number;
   largest_remnant_iron_fraction: number;
+  post_impact_core_fraction?: number;
+  net_angular_momentum_ratio?: number;
   super_mercury_candidate: boolean;
   escape_velocity_kms: number;
   v_mutual: number;
@@ -38,6 +46,12 @@ export interface PresetScenario {
   projectile_mass: number;
   impact_velocity_kms: number;
   impact_angle_deg: number;
+  orbital_inclination_deg?: number;
+  target_obliquity_deg?: number;
+  projectile_obliquity_deg?: number;
+  target_spin_crit?: number;
+  target_core_fraction?: number;
+  projectile_core_fraction?: number;
   initial_core_fraction?: number;
   spin_rate?: number;
 }

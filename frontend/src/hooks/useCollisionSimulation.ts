@@ -17,6 +17,12 @@ export const DEFAULT_PARAMS: PredictRequest = {
   projectile_mass: 0.13,
   impact_velocity_kms: 11.5,
   impact_angle_deg: 45,
+  orbital_inclination_deg: 0.0,
+  target_obliquity_deg: 0.0,
+  projectile_obliquity_deg: 0.0,
+  target_spin_crit: 0.0,
+  target_core_fraction: 0.3,
+  projectile_core_fraction: 0.3,
   initial_core_fraction: 0.3,
   spin_rate: 0.0,
 };
@@ -87,10 +93,24 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       setError(null);
 
       try {
-        const result = await predictCollision(input, controller.signal);
+        const coreFrac =
+          input.target_core_fraction ?? input.initial_core_fraction ?? 0.3;
+        const spinCrit = input.target_spin_crit ?? input.spin_rate ?? 0.0;
+        const normalizedInput: PredictRequest = {
+          ...input,
+          orbital_inclination_deg: input.orbital_inclination_deg ?? 0.0,
+          target_obliquity_deg: input.target_obliquity_deg ?? 0.0,
+          projectile_obliquity_deg: input.projectile_obliquity_deg ?? 0.0,
+          target_spin_crit: spinCrit,
+          target_core_fraction: coreFrac,
+          projectile_core_fraction: input.projectile_core_fraction ?? 0.3,
+          initial_core_fraction: coreFrac,
+          spin_rate: spinCrit,
+        };
+        const result = await predictCollision(normalizedInput, controller.signal);
         setPrediction(result);
         onPredictSuccessRef.current?.(
-          input,
+          normalizedInput,
           result,
           sourceLabel ?? activePresetIdRef.current,
           triggerAnimation,
@@ -146,13 +166,22 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         if (res.presets.length > 0) {
           const first = res.presets[0];
           setActivePresetId(first.id);
+          const targetCore =
+            first.target_core_fraction ?? first.initial_core_fraction ?? 0.3;
+          const spinCrit = first.target_spin_crit ?? first.spin_rate ?? 0.0;
           const initial: PredictRequest = {
             target_mass: first.target_mass,
             projectile_mass: first.projectile_mass,
             impact_velocity_kms: first.impact_velocity_kms,
             impact_angle_deg: first.impact_angle_deg,
-            initial_core_fraction: first.initial_core_fraction ?? 0.3,
-            spin_rate: first.spin_rate ?? 0.0,
+            orbital_inclination_deg: first.orbital_inclination_deg ?? 0.0,
+            target_obliquity_deg: first.target_obliquity_deg ?? 0.0,
+            projectile_obliquity_deg: first.projectile_obliquity_deg ?? 0.0,
+            target_spin_crit: spinCrit,
+            target_core_fraction: targetCore,
+            projectile_core_fraction: first.projectile_core_fraction ?? 0.3,
+            initial_core_fraction: targetCore,
+            spin_rate: spinCrit,
           };
           setParams(initial);
           syncUrlWithParams(initial);
@@ -187,7 +216,19 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       }
       setActivePresetId("custom");
       setSimPhase("idle");
-      setParams((prev) => ({ ...prev, [key]: value }));
+      setParams((prev) => {
+        const next: PredictRequest = { ...prev, [key]: value };
+        if (key === "target_core_fraction") {
+          next.initial_core_fraction = value as number;
+        } else if (key === "initial_core_fraction") {
+          next.target_core_fraction = value as number;
+        } else if (key === "target_spin_crit") {
+          next.spin_rate = value as number;
+        } else if (key === "spin_rate") {
+          next.target_spin_crit = value as number;
+        }
+        return next;
+      });
     },
     []
   );
@@ -199,13 +240,22 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       setChainIndex(null);
 
       const start = { ...paramsRef.current };
+      const targetCore =
+        preset.target_core_fraction ?? preset.initial_core_fraction ?? 0.3;
+      const targetSpin = preset.target_spin_crit ?? preset.spin_rate ?? 0.0;
       const target: PredictRequest = {
         target_mass: preset.target_mass,
         projectile_mass: preset.projectile_mass,
         impact_velocity_kms: preset.impact_velocity_kms,
         impact_angle_deg: preset.impact_angle_deg,
-        initial_core_fraction: preset.initial_core_fraction ?? 0.3,
-        spin_rate: preset.spin_rate ?? 0.0,
+        orbital_inclination_deg: preset.orbital_inclination_deg ?? 0.0,
+        target_obliquity_deg: preset.target_obliquity_deg ?? 0.0,
+        projectile_obliquity_deg: preset.projectile_obliquity_deg ?? 0.0,
+        target_spin_crit: targetSpin,
+        target_core_fraction: targetCore,
+        projectile_core_fraction: preset.projectile_core_fraction ?? 0.3,
+        initial_core_fraction: targetCore,
+        spin_rate: targetSpin,
       };
 
       if (animFrameRef.current !== null) {
@@ -222,10 +272,24 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         // Apple ease-out cubic
         const ease = 1 - Math.pow(1 - elapsed, 3);
 
-        const startCore = start.initial_core_fraction ?? 0.3;
-        const targetCore = target.initial_core_fraction ?? 0.3;
-        const startSpin = start.spin_rate ?? 0.0;
-        const targetSpin = target.spin_rate ?? 0.0;
+        const startCore =
+          start.target_core_fraction ?? start.initial_core_fraction ?? 0.3;
+        const startProjCore = start.projectile_core_fraction ?? 0.3;
+        const targetProjCore = target.projectile_core_fraction ?? 0.3;
+        const startSpin = start.target_spin_crit ?? start.spin_rate ?? 0.0;
+        const startInc = start.orbital_inclination_deg ?? 0.0;
+        const targetInc = target.orbital_inclination_deg ?? 0.0;
+        const startTarObliq = start.target_obliquity_deg ?? 0.0;
+        const targetTarObliq = target.target_obliquity_deg ?? 0.0;
+        const startImpObliq = start.projectile_obliquity_deg ?? 0.0;
+        const targetImpObliq = target.projectile_obliquity_deg ?? 0.0;
+
+        const interpCore = Number(
+          (startCore + (targetCore - startCore) * ease).toFixed(2)
+        );
+        const interpSpin = Number(
+          (startSpin + (targetSpin - startSpin) * ease).toFixed(2)
+        );
 
         setParams({
           target_mass: Number(
@@ -249,12 +313,22 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
               (target.impact_angle_deg - start.impact_angle_deg) * ease
             ).toFixed(0)
           ),
-          initial_core_fraction: Number(
-            (startCore + (targetCore - startCore) * ease).toFixed(2)
+          orbital_inclination_deg: Number(
+            (startInc + (targetInc - startInc) * ease).toFixed(0)
           ),
-          spin_rate: Number(
-            (startSpin + (targetSpin - startSpin) * ease).toFixed(2)
+          target_obliquity_deg: Number(
+            (startTarObliq + (targetTarObliq - startTarObliq) * ease).toFixed(0)
           ),
+          projectile_obliquity_deg: Number(
+            (startImpObliq + (targetImpObliq - startImpObliq) * ease).toFixed(0)
+          ),
+          target_spin_crit: interpSpin,
+          target_core_fraction: interpCore,
+          projectile_core_fraction: Number(
+            (startProjCore + (targetProjCore - startProjCore) * ease).toFixed(2)
+          ),
+          initial_core_fraction: interpCore,
+          spin_rate: interpSpin,
         });
 
         if (elapsed < 1) {
@@ -279,12 +353,46 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
           projectile_mass: matchedPreset.projectile_mass,
           impact_velocity_kms: matchedPreset.impact_velocity_kms,
           impact_angle_deg: matchedPreset.impact_angle_deg,
-          initial_core_fraction:
+          orbital_inclination_deg:
+            matchedPreset.orbital_inclination_deg ??
+            paramsRef.current.orbital_inclination_deg ??
+            0.0,
+          target_obliquity_deg:
+            matchedPreset.target_obliquity_deg ??
+            paramsRef.current.target_obliquity_deg ??
+            0.0,
+          projectile_obliquity_deg:
+            matchedPreset.projectile_obliquity_deg ??
+            paramsRef.current.projectile_obliquity_deg ??
+            0.0,
+          target_spin_crit:
+            matchedPreset.target_spin_crit ??
+            matchedPreset.spin_rate ??
+            paramsRef.current.target_spin_crit ??
+            paramsRef.current.spin_rate ??
+            0.0,
+          target_core_fraction:
+            matchedPreset.target_core_fraction ??
             matchedPreset.initial_core_fraction ??
+            paramsRef.current.target_core_fraction ??
+            paramsRef.current.initial_core_fraction ??
+            0.3,
+          projectile_core_fraction:
+            matchedPreset.projectile_core_fraction ??
+            paramsRef.current.projectile_core_fraction ??
+            0.3,
+          initial_core_fraction:
+            matchedPreset.target_core_fraction ??
+            matchedPreset.initial_core_fraction ??
+            paramsRef.current.target_core_fraction ??
             paramsRef.current.initial_core_fraction ??
             0.3,
           spin_rate:
-            matchedPreset.spin_rate ?? paramsRef.current.spin_rate ?? 0.0,
+            matchedPreset.target_spin_crit ??
+            matchedPreset.spin_rate ??
+            paramsRef.current.target_spin_crit ??
+            paramsRef.current.spin_rate ??
+            0.0,
         }
       : paramsRef.current;
 
@@ -337,21 +445,23 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     const nextTargetMass = Number(
       Math.min(10.0, Math.max(0.1, currentPred.largest_remnant_mass)).toFixed(2)
     );
+    const postCore =
+      currentPred.post_impact_core_fraction ??
+      currentPred.largest_remnant_iron_fraction;
     const nextCoreFraction =
-      currentPred.largest_remnant_iron_fraction !== undefined
-        ? Number(
-            Math.min(
-              0.7,
-              Math.max(0.1, currentPred.largest_remnant_iron_fraction)
-            ).toFixed(2)
-          )
-        : paramsRef.current.initial_core_fraction;
+      postCore !== undefined
+        ? Number(Math.min(0.7, Math.max(0.1, postCore)).toFixed(2))
+        : paramsRef.current.target_core_fraction ??
+          paramsRef.current.initial_core_fraction;
 
     const nextInput: PredictRequest = {
       ...paramsRef.current,
       target_mass: nextTargetMass,
       ...(nextCoreFraction !== undefined
-        ? { initial_core_fraction: nextCoreFraction }
+        ? {
+            target_core_fraction: nextCoreFraction,
+            initial_core_fraction: nextCoreFraction,
+          }
         : {}),
     };
 

@@ -49,6 +49,7 @@ export function parseParamsFromSearch(
   return {
     hasQueryParams,
     params: {
+      ...fallback,
       target_mass:
         m1 !== null
           ? clampAndRound(
