@@ -1,4 +1,5 @@
 import type {
+  ExoplanetsResponse,
   HealthResponse,
   PredictRequest,
   PredictResponse,
@@ -43,4 +44,20 @@ export function predictCollision(
     body: JSON.stringify(payload),
     signal,
   });
+}
+
+export function fetchExoplanets(
+  query?: string,
+  limit = 25,
+  signal?: AbortSignal
+): Promise<ExoplanetsResponse> {
+  const searchParams = new URLSearchParams();
+  if (query && query.trim()) {
+    searchParams.set("q", query.trim());
+  }
+  searchParams.set("limit", String(limit));
+  return requestJson<ExoplanetsResponse>(
+    `/exoplanets?${searchParams.toString()}`,
+    { signal }
+  );
 }

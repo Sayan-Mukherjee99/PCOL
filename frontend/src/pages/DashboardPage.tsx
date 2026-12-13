@@ -2,18 +2,21 @@ import { useCallback, useState } from "react";
 import {
   CheckCircle2,
   Download,
+  Globe,
   Loader2,
   Play,
   RotateCcw,
   SlidersHorizontal,
+  X,
 } from "lucide-react";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
+import { ExoplanetImportModal } from "../components/lab/ExoplanetImportModal";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
 import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
 import { getPresetShortLabel } from "../lib/presets";
-import type { PredictRequest, PredictResponse } from "../types/api";
+import type { ExoplanetRecord, PredictRequest, PredictResponse } from "../types/api";
 
 interface SimulationRunEntry {
   id: string;
@@ -36,6 +39,9 @@ const REGIME_PILL_STYLES: Record<string, string> = {
 
 export function DashboardPage() {
   const [history, setHistory] = useState<SimulationRunEntry[]>([]);
+  const [isExoplanetModalOpen, setIsExoplanetModalOpen] = useState(false);
+  const [importedExoplanet, setImportedExoplanet] =
+    useState<ExoplanetRecord | null>(null);
 
   const handlePredictSuccess = useCallback(
     (
@@ -89,6 +95,14 @@ export function DashboardPage() {
   const topProb = prediction
     ? (prediction.regime_probabilities[prediction.regime] ?? 0) * 100
     : 0;
+
+  const handleSelectExoplanet = (planet: ExoplanetRecord) => {
+    const clampedMass = Number(
+      Math.min(10.0, Math.max(0.1, planet.pl_bmasse)).toFixed(2)
+    );
+    setImportedExoplanet(planet);
+    updateParam("target_mass", clampedMass);
+  };
 
   const exportCsv = () => {
     if (history.length === 0) return;
@@ -166,7 +180,10 @@ export function DashboardPage() {
               value={activePresetId}
               onChange={(e) => {
                 const chosen = presets.find((p) => p.id === e.target.value);
-                if (chosen) selectPreset(chosen);
+                if (chosen) {
+                  setImportedExoplanet(null);
+                  selectPreset(chosen);
+                }
               }}
               className="w-full rounded-xl bg-white border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#1D1D1F] shadow-sm focus:outline-none focus:ring-2 focus:ring-[#0071E3]/30"
             >
@@ -188,7 +205,10 @@ export function DashboardPage() {
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => selectPreset(preset)}
+                    onClick={() => {
+                      setImportedExoplanet(null);
+                      selectPreset(preset);
+                    }}
                     className={`min-w-0 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors border ${
                       active
                         ? "bg-white text-[#1D1D1F] border-black/[0.08] shadow-sm"
@@ -201,6 +221,64 @@ export function DashboardPage() {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setIsExoplanetModalOpen(true)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#0071E3] shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0071E3]/30"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Import NASA Exoplanet</span>
+            </button>
+
+            {importedExoplanet && (
+              <div className="mt-2 rounded-2xl bg-white border border-black/[0.08] p-3 space-y-1.5 text-[11px]">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-[#1D1D1F]">
+                      {importedExoplanet.pl_name}
+                    </p>
+                    <p className="truncate text-[#6E6E73]">
+                      Host: {importedExoplanet.hostname}
+                      {importedExoplanet.st_spectype
+                        ? ` · ${importedExoplanet.st_spectype}`
+                        : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setImportedExoplanet(null)}
+                    aria-label="Clear imported exoplanet metadata"
+                    className="rounded-full p-0.5 text-[#6E6E73] hover:bg-[#F5F5F7] hover:text-[#1D1D1F]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 tabular-nums text-[#6E6E73]">
+                  <span>
+                    M = {importedExoplanet.pl_bmasse.toFixed(2)} M⊕
+                  </span>
+                  {importedExoplanet.st_teff !== null && (
+                    <span>T_eff = {Math.round(importedExoplanet.st_teff)} K</span>
+                  )}
+                  {importedExoplanet.sy_dist !== null && (
+                    <span>d = {importedExoplanet.sy_dist.toFixed(1)} pc</span>
+                  )}
+                  {importedExoplanet.pl_orbper !== null && (
+                    <span>P = {importedExoplanet.pl_orbper.toFixed(2)} d</span>
+                  )}
+                </div>
+
+                {(importedExoplanet.pl_bmasse > 10.0 ||
+                  importedExoplanet.pl_bmasse < 0.1) && (
+                  <p className="text-[10px] text-[#B25000]">
+                    Target Mass clamped to {params.target_mass.toFixed(2)} M⊕
+                    slider range.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Parameter Sliders */}
@@ -218,7 +296,10 @@ export function DashboardPage() {
               step={0.05}
               unit="M⊕"
               decimals={2}
-              onChange={(v) => updateParam("target_mass", v)}
+              onChange={(v) => {
+                setImportedExoplanet(null);
+                updateParam("target_mass", v);
+              }}
             />
             <SliderRow
               id="dash-projectile-mass"
@@ -503,6 +584,11 @@ export function DashboardPage() {
           </div>
         </section>
       </main>
+      <ExoplanetImportModal
+        isOpen={isExoplanetModalOpen}
+        onClose={() => setIsExoplanetModalOpen(false)}
+        onSelect={handleSelectExoplanet}
+      />
     </div>
   );
 }
