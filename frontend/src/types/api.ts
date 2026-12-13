@@ -66,3 +66,22 @@ export interface HealthResponse {
     trained_at_utc: string;
   };
 }
+
+export interface ExoplanetRecord {
+  pl_name: string;
+  hostname: string;
+  pl_bmasse: number;
+  pl_rade: number | null;
+  pl_orbper: number | null;
+  sy_dist: number | null;
+  discoverymethod: string | null;
+  disc_year: number | null;
+  is_super_mercury_candidate: boolean;
+}
+
+export interface ExoplanetsResponse {
+  source: string;
+  cached: boolean;
+  count: number;
+  exoplanets: ExoplanetRecord[];
+}

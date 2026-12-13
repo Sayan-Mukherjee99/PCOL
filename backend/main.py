@@ -12,6 +12,7 @@ from typing import Any
 import joblib
 import shap
 import numpy as np
+from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -249,6 +250,11 @@ def health() -> HealthResponse:
             "trained_at_utc": metrics.get("trained_at_utc"),
         },
     )
+
+
+@app.get("/exoplanets", response_model=ExoplanetsResponse)
+def get_exoplanets(search: str | None = None, limit: int = 250) -> ExoplanetsResponse:
+    return fetch_nasa_exoplanets(search=search, limit=limit)
 
 
 @app.get("/presets", response_model=PresetsResponse)
