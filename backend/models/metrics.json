@@ -12,14 +12,16 @@
     "gamma",
     "b",
     "v_mutual",
-    "core_fraction",
-    "spin_rate"
+    "target_core_fraction",
+    "projectile_core_fraction",
+    "target_spin_crit",
+    "spin_orbit_alignment"
   ],
   "regression_targets": [
     "largest_remnant_mass",
     "second_remnant_mass",
     "debris_mass_fraction",
-    "largest_remnant_iron_fraction"
+    "post_impact_core_fraction"
   ],
   "regime_classes": [
     "Catastrophic Disruption",
@@ -27,13 +29,13 @@
     "Partial Accretion",
     "Perfect Merger"
   ],
-  "validation_accuracy": 0.968817,
+  "validation_accuracy": 0.967378,
   "r2_scores": {
-    "overall_mean": 0.896794,
-    "largest_remnant_mass": 0.98008,
-    "second_remnant_mass": 0.843427,
-    "debris_mass_fraction": 0.993621,
-    "largest_remnant_iron_fraction": 0.77005
+    "overall_mean": 0.898948,
+    "largest_remnant_mass": 0.98059,
+    "second_remnant_mass": 0.840697,
+    "debris_mass_fraction": 0.994107,
+    "post_impact_core_fraction": 0.780397
   },
-  "trained_at_utc": "2026-12-13T13:31:29.980349+00:00"
+  "trained_at_utc": "2026-12-13T15:01:18.932773+00:00"
 }

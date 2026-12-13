@@ -257,26 +257,70 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 onChange={(v) => updateParam("impact_angle_deg", v)}
               />
               <SliderRow
-                id="slider-core-fraction"
-                label="Initial Core Fraction"
-                value={params.initial_core_fraction ?? 0.3}
-                min={0.1}
-                max={0.7}
+                id="slider-target-core"
+                label="Target Core Fraction"
+                value={params.target_core_fraction}
+                min={0.05}
+                max={0.95}
                 step={0.05}
                 unit="Z_tar"
                 decimals={2}
-                onChange={(v) => updateParam("initial_core_fraction", v)}
+                onChange={(v) => updateParam("target_core_fraction", v)}
+              />
+              <SliderRow
+                id="slider-projectile-core"
+                label="Projectile Core Fraction"
+                value={params.projectile_core_fraction}
+                min={0.05}
+                max={0.95}
+                step={0.05}
+                unit="Z_imp"
+                decimals={2}
+                onChange={(v) => updateParam("projectile_core_fraction", v)}
               />
               <SliderRow
                 id="slider-spin-rate"
-                label="Spin Rate"
-                value={params.spin_rate ?? 0.0}
-                min={0.0}
-                max={0.8}
+                label="Target Spin Rate"
+                value={params.target_spin_crit}
+                min={-1.0}
+                max={1.0}
                 step={0.05}
                 unit="ω/ω_c"
                 decimals={2}
-                onChange={(v) => updateParam("spin_rate", v)}
+                onChange={(v) => updateParam("target_spin_crit", v)}
+              />
+              <SliderRow
+                id="slider-orbital-inclination"
+                label="Orbital Inclination"
+                value={params.orbital_inclination_deg}
+                min={-90}
+                max={90}
+                step={1}
+                unit="deg"
+                decimals={0}
+                onChange={(v) => updateParam("orbital_inclination_deg", v)}
+              />
+              <SliderRow
+                id="slider-target-obliquity"
+                label="Target Obliquity"
+                value={params.target_obliquity_deg}
+                min={0}
+                max={180}
+                step={1}
+                unit="deg"
+                decimals={0}
+                onChange={(v) => updateParam("target_obliquity_deg", v)}
+              />
+              <SliderRow
+                id="slider-projectile-obliquity"
+                label="Projectile Obliquity"
+                value={params.projectile_obliquity_deg}
+                min={0}
+                max={180}
+                step={1}
+                unit="deg"
+                decimals={0}
+                onChange={(v) => updateParam("projectile_obliquity_deg", v)}
               />
             </div>
           </div>
@@ -460,8 +504,12 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
 
             <div className="pt-3 border-t border-black/[0.06]">
               <CoreEnrichmentMeter
-                ironFraction={prediction?.largest_remnant_iron_fraction ?? null}
-                initialCoreFraction={params.initial_core_fraction ?? 0.3}
+                ironFraction={
+                  prediction?.post_impact_core_fraction ??
+                  prediction?.largest_remnant_iron_fraction ??
+                  null
+                }
+                initialCoreFraction={params.target_core_fraction}
                 isSuperMercury={prediction?.super_mercury_candidate ?? false}
               />
             </div>
@@ -510,6 +558,17 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 </dt>
                 <dd className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
                   {prediction ? prediction.impact_parameter_b.toFixed(3) : "—"}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-2.5 border border-black/[0.04]">
+                <dt className="text-[12px] text-[#6E6E73]">
+                  Net Angular Momentum (L_net / L_crit)
+                </dt>
+                <dd className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
+                  {prediction
+                    ? prediction.net_angular_momentum_ratio.toFixed(3)
+                    : "—"}
                 </dd>
               </div>
             </dl>

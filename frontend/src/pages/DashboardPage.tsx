@@ -118,13 +118,18 @@ export function DashboardPage() {
       "Projectile_Mass_M_earth",
       "Impact_Velocity_kms",
       "Impact_Angle_deg",
-      "Initial_Core_Fraction",
-      "Spin_Rate",
+      "Orbital_Inclination_deg",
+      "Target_Obliquity_deg",
+      "Projectile_Obliquity_deg",
+      "Target_Spin_Crit",
+      "Target_Core_Fraction",
+      "Projectile_Core_Fraction",
       "Regime",
       "Largest_Remnant_M_earth",
       "Second_Remnant_M_earth",
       "Debris_Fraction",
-      "Largest_Remnant_Iron_Fraction",
+      "Post_Impact_Core_Fraction",
+      "Net_Angular_Momentum_Ratio",
       "Super_Mercury_Candidate",
       "Escape_Velocity_kms",
       "Normalized_Velocity_v_vesc",
@@ -138,13 +143,21 @@ export function DashboardPage() {
       item.inputs.projectile_mass.toFixed(3),
       item.inputs.impact_velocity_kms.toFixed(2),
       item.inputs.impact_angle_deg.toFixed(1),
-      (item.inputs.initial_core_fraction ?? 0.3).toFixed(2),
-      (item.inputs.spin_rate ?? 0.0).toFixed(2),
+      item.inputs.orbital_inclination_deg.toFixed(1),
+      item.inputs.target_obliquity_deg.toFixed(1),
+      item.inputs.projectile_obliquity_deg.toFixed(1),
+      item.inputs.target_spin_crit.toFixed(2),
+      item.inputs.target_core_fraction.toFixed(2),
+      item.inputs.projectile_core_fraction.toFixed(2),
       `"${item.result.regime}"`,
       item.result.largest_remnant_mass.toFixed(4),
       item.result.second_remnant_mass.toFixed(4),
       item.result.debris_mass_fraction.toFixed(4),
-      item.result.largest_remnant_iron_fraction.toFixed(4),
+      (
+        item.result.post_impact_core_fraction ??
+        item.result.largest_remnant_iron_fraction
+      ).toFixed(4),
+      item.result.net_angular_momentum_ratio.toFixed(4),
       item.result.super_mercury_candidate ? "true" : "false",
       item.result.escape_velocity_kms.toFixed(3),
       item.result.v_mutual.toFixed(4),
@@ -317,26 +330,70 @@ export function DashboardPage() {
               onChange={(v) => updateParam("impact_angle_deg", v)}
             />
             <SliderRow
-              id="dash-core-fraction"
-              label="Initial Core Fraction"
-              value={params.initial_core_fraction ?? 0.3}
-              min={0.1}
-              max={0.7}
+              id="dash-target-core"
+              label="Target Core Fraction"
+              value={params.target_core_fraction}
+              min={0.05}
+              max={0.95}
               step={0.05}
               unit="Z_tar"
               decimals={2}
-              onChange={(v) => updateParam("initial_core_fraction", v)}
+              onChange={(v) => updateParam("target_core_fraction", v)}
+            />
+            <SliderRow
+              id="dash-projectile-core"
+              label="Projectile Core Fraction"
+              value={params.projectile_core_fraction}
+              min={0.05}
+              max={0.95}
+              step={0.05}
+              unit="Z_imp"
+              decimals={2}
+              onChange={(v) => updateParam("projectile_core_fraction", v)}
             />
             <SliderRow
               id="dash-spin-rate"
-              label="Spin Rate"
-              value={params.spin_rate ?? 0.0}
-              min={0.0}
-              max={0.8}
+              label="Target Spin Rate"
+              value={params.target_spin_crit}
+              min={-1.0}
+              max={1.0}
               step={0.05}
               unit="ω/ω_c"
               decimals={2}
-              onChange={(v) => updateParam("spin_rate", v)}
+              onChange={(v) => updateParam("target_spin_crit", v)}
+            />
+            <SliderRow
+              id="dash-orbital-inclination"
+              label="Orbital Inclination"
+              value={params.orbital_inclination_deg}
+              min={-90}
+              max={90}
+              step={1}
+              unit="deg"
+              decimals={0}
+              onChange={(v) => updateParam("orbital_inclination_deg", v)}
+            />
+            <SliderRow
+              id="dash-target-obliquity"
+              label="Target Obliquity"
+              value={params.target_obliquity_deg}
+              min={0}
+              max={180}
+              step={1}
+              unit="deg"
+              decimals={0}
+              onChange={(v) => updateParam("target_obliquity_deg", v)}
+            />
+            <SliderRow
+              id="dash-projectile-obliquity"
+              label="Projectile Obliquity"
+              value={params.projectile_obliquity_deg}
+              min={0}
+              max={180}
+              step={1}
+              unit="deg"
+              decimals={0}
+              onChange={(v) => updateParam("projectile_obliquity_deg", v)}
             />
           </div>
         </div>
@@ -500,13 +557,28 @@ export function DashboardPage() {
               compact
             />
 
-            <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5">
+            <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5 space-y-3">
               <CoreEnrichmentMeter
-                ironFraction={prediction?.largest_remnant_iron_fraction ?? null}
-                initialCoreFraction={params.initial_core_fraction ?? 0.3}
+                ironFraction={
+                  prediction?.post_impact_core_fraction ??
+                  prediction?.largest_remnant_iron_fraction ??
+                  null
+                }
+                initialCoreFraction={params.target_core_fraction}
                 isSuperMercury={prediction?.super_mercury_candidate ?? false}
                 compact
               />
+
+              <div className="flex items-center justify-between pt-2.5 border-t border-black/[0.06] text-[11px]">
+                <span className="font-medium text-[#6E6E73]">
+                  Net Angular Momentum (L_net / L_crit)
+                </span>
+                <span className="tabular-nums font-semibold text-[#1D1D1F]">
+                  {prediction
+                    ? prediction.net_angular_momentum_ratio.toFixed(3)
+                    : "—"}
+                </span>
+              </div>
             </div>
 
             <ParameterAttributionCard
@@ -639,7 +711,7 @@ export function DashboardPage() {
           const clampedMass = Number(Math.min(10.0, Math.max(0.1, planet.pl_bmasse)).toFixed(2));
           updateParam("target_mass", clampedMass);
           if (planet.is_super_mercury_candidate) {
-            updateParam("initial_core_fraction", 0.55);
+            updateParam("target_core_fraction", 0.55);
           }
         }}
       />
