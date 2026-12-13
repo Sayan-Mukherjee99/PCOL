@@ -645,14 +645,27 @@ function CollisionScene({
       {/* Target Planet */}
       <group ref={targetRef} position={[0, 0, 0]}>
         <group rotation={[0, 0, targetObliquityRad]}>
-          {/* Visual polar spin-axis indicator */}
+          {/* Glowing Polar Spin-Axis Rod */}
           <mesh>
             <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
-            <meshBasicMaterial color="#38BDF8" transparent opacity={0.78} />
+            <meshStandardMaterial
+              color="#7DD3FC"
+              emissive="#38BDF8"
+              emissiveIntensity={1.35}
+              transparent
+              opacity={0.86}
+              roughness={0.25}
+            />
           </mesh>
-          <mesh position={[0, 1.42, 0]}>
-            <coneGeometry args={[0.065, 0.16, 16]} />
-            <meshBasicMaterial color="#38BDF8" transparent opacity={0.9} />
+          <mesh position={[0, 1.39, 0]}>
+            <coneGeometry args={[0.055, 0.14, 16]} />
+            <meshStandardMaterial
+              color="#BAE6FD"
+              emissive="#38BDF8"
+              emissiveIntensity={1.6}
+              transparent
+              opacity={0.92}
+            />
           </mesh>
 
           <group ref={targetSpinRef}>
@@ -728,14 +741,27 @@ function CollisionScene({
       {/* Projectile Planet */}
       <group ref={projectileRef} position={startPos}>
         <group rotation={[0, 0, projectileObliquityRad]}>
-          {/* Visual polar spin-axis indicator */}
+          {/* Glowing Polar Spin-Axis Rod */}
           <mesh>
-            <cylinderGeometry args={[0.025, 0.025, 2.75, 16]} />
-            <meshBasicMaterial color="#FBBF24" transparent opacity={0.78} />
+            <cylinderGeometry args={[0.026, 0.026, 2.75, 16]} />
+            <meshStandardMaterial
+              color="#FDE68A"
+              emissive="#F59E0B"
+              emissiveIntensity={1.35}
+              transparent
+              opacity={0.86}
+              roughness={0.25}
+            />
           </mesh>
-          <mesh position={[0, 1.42, 0]}>
-            <coneGeometry args={[0.07, 0.18, 16]} />
-            <meshBasicMaterial color="#FBBF24" transparent opacity={0.9} />
+          <mesh position={[0, 1.39, 0]}>
+            <coneGeometry args={[0.06, 0.15, 16]} />
+            <meshStandardMaterial
+              color="#FEF3C7"
+              emissive="#F59E0B"
+              emissiveIntensity={1.6}
+              transparent
+              opacity={0.92}
+            />
           </mesh>
 
           <group ref={projectileSpinRef}>

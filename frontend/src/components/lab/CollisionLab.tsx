@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { Activity, CheckCircle2, Loader2, Play, Sparkles } from "lucide-react";
+import { AdvancedAnglesSection } from "./AdvancedAnglesSection";
 import { CoreEnrichmentMeter } from "./CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "./CopyShareLinkButton";
 import type { CollisionSimulationController } from "../../hooks/useCollisionSimulation";
@@ -256,71 +257,10 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 decimals={0}
                 onChange={(v) => updateParam("impact_angle_deg", v)}
               />
-              <SliderRow
-                id="slider-target-core"
-                label="Target Core Fraction"
-                value={params.target_core_fraction}
-                min={0.05}
-                max={0.95}
-                step={0.05}
-                unit="Z_tar"
-                decimals={2}
-                onChange={(v) => updateParam("target_core_fraction", v)}
-              />
-              <SliderRow
-                id="slider-projectile-core"
-                label="Projectile Core Fraction"
-                value={params.projectile_core_fraction}
-                min={0.05}
-                max={0.95}
-                step={0.05}
-                unit="Z_imp"
-                decimals={2}
-                onChange={(v) => updateParam("projectile_core_fraction", v)}
-              />
-              <SliderRow
-                id="slider-spin-rate"
-                label="Target Spin Rate"
-                value={params.target_spin_crit}
-                min={-1.0}
-                max={1.0}
-                step={0.05}
-                unit="ω/ω_c"
-                decimals={2}
-                onChange={(v) => updateParam("target_spin_crit", v)}
-              />
-              <SliderRow
-                id="slider-orbital-inclination"
-                label="Orbital Inclination"
-                value={params.orbital_inclination_deg}
-                min={-90}
-                max={90}
-                step={1}
-                unit="deg"
-                decimals={0}
-                onChange={(v) => updateParam("orbital_inclination_deg", v)}
-              />
-              <SliderRow
-                id="slider-target-obliquity"
-                label="Target Obliquity"
-                value={params.target_obliquity_deg}
-                min={0}
-                max={180}
-                step={1}
-                unit="deg"
-                decimals={0}
-                onChange={(v) => updateParam("target_obliquity_deg", v)}
-              />
-              <SliderRow
-                id="slider-projectile-obliquity"
-                label="Projectile Obliquity"
-                value={params.projectile_obliquity_deg}
-                min={0}
-                max={180}
-                step={1}
-                unit="deg"
-                decimals={0}
-                onChange={(v) => updateParam("projectile_obliquity_deg", v)}
+              <AdvancedAnglesSection
+                idPrefix="lab"
+                params={params}
+                onUpdateParam={updateParam}
               />
             </div>
           </div>

@@ -13,6 +13,7 @@ import {
 import { ExoplanetModal } from "../components/ExoplanetModal";
 import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
 import { ParameterAttributionCard } from "../components/lab/ParameterAttributionCard";
+import { AdvancedAnglesSection } from "../components/lab/AdvancedAnglesSection";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
@@ -329,71 +330,10 @@ export function DashboardPage() {
               decimals={0}
               onChange={(v) => updateParam("impact_angle_deg", v)}
             />
-            <SliderRow
-              id="dash-target-core"
-              label="Target Core Fraction"
-              value={params.target_core_fraction}
-              min={0.05}
-              max={0.95}
-              step={0.05}
-              unit="Z_tar"
-              decimals={2}
-              onChange={(v) => updateParam("target_core_fraction", v)}
-            />
-            <SliderRow
-              id="dash-projectile-core"
-              label="Projectile Core Fraction"
-              value={params.projectile_core_fraction}
-              min={0.05}
-              max={0.95}
-              step={0.05}
-              unit="Z_imp"
-              decimals={2}
-              onChange={(v) => updateParam("projectile_core_fraction", v)}
-            />
-            <SliderRow
-              id="dash-spin-rate"
-              label="Target Spin Rate"
-              value={params.target_spin_crit}
-              min={-1.0}
-              max={1.0}
-              step={0.05}
-              unit="ω/ω_c"
-              decimals={2}
-              onChange={(v) => updateParam("target_spin_crit", v)}
-            />
-            <SliderRow
-              id="dash-orbital-inclination"
-              label="Orbital Inclination"
-              value={params.orbital_inclination_deg}
-              min={-90}
-              max={90}
-              step={1}
-              unit="deg"
-              decimals={0}
-              onChange={(v) => updateParam("orbital_inclination_deg", v)}
-            />
-            <SliderRow
-              id="dash-target-obliquity"
-              label="Target Obliquity"
-              value={params.target_obliquity_deg}
-              min={0}
-              max={180}
-              step={1}
-              unit="deg"
-              decimals={0}
-              onChange={(v) => updateParam("target_obliquity_deg", v)}
-            />
-            <SliderRow
-              id="dash-projectile-obliquity"
-              label="Projectile Obliquity"
-              value={params.projectile_obliquity_deg}
-              min={0}
-              max={180}
-              step={1}
-              unit="deg"
-              decimals={0}
-              onChange={(v) => updateParam("projectile_obliquity_deg", v)}
+            <AdvancedAnglesSection
+              idPrefix="dash"
+              params={params}
+              onUpdateParam={updateParam}
             />
           </div>
         </div>

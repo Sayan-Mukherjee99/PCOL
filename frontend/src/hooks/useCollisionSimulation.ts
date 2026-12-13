@@ -116,10 +116,19 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       setError(null);
 
       try {
-        const result = await predictCollision(input, controller.signal);
+        const normalizedInput: PredictRequest = {
+          ...input,
+          orbital_inclination_deg: input.orbital_inclination_deg ?? 0.0,
+          target_obliquity_deg: input.target_obliquity_deg ?? 0.0,
+          projectile_obliquity_deg: input.projectile_obliquity_deg ?? 0.0,
+          target_spin_crit: input.target_spin_crit ?? 0.0,
+          target_core_fraction: input.target_core_fraction ?? 0.3,
+          projectile_core_fraction: input.projectile_core_fraction ?? 0.3,
+        };
+        const result = await predictCollision(normalizedInput, controller.signal);
         setPrediction(result);
         onPredictSuccessRef.current?.(
-          input,
+          normalizedInput,
           result,
           sourceLabel ?? activePresetIdRef.current,
           triggerAnimation,
