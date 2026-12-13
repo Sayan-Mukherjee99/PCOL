@@ -55,28 +55,82 @@ class PredictRequest(BaseModel):
         examples=[45.0],
     )
     initial_core_fraction: float = Field(
-        default=0.3,
-        ge=0.1,
-        le=0.7,
-        description="Target initial iron core mass fraction (0.1 to 0.7).",
+        default=0.30,
+        ge=0.10,
+        le=0.70,
+        description="Legacy alias for target initial iron core mass fraction (0.10 to 0.70).",
         examples=[0.3],
     )
     spin_rate: float = Field(
         default=0.0,
         ge=0.0,
-        le=0.8,
-        description="Pre-impact normalized spin rate (0.0 to 0.8).",
+        le=0.80,
+        description="Legacy alias for pre-impact normalized target spin rate (0.0 to 0.80).",
         examples=[0.0],
     )
+    orbital_inclination_deg: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=45.0,
+        description="Orbital plane inclination angle in degrees (0.0 to 45.0).",
+        examples=[0.0],
+    )
+    target_obliquity_deg: float = Field(
+        default=0.0,
+        ge=-180.0,
+        le=180.0,
+        description="Target spin-axis obliquity in degrees (-180.0 to 180.0).",
+        examples=[0.0],
+    )
+    projectile_obliquity_deg: float = Field(
+        default=0.0,
+        ge=-180.0,
+        le=180.0,
+        description="Projectile spin-axis obliquity in degrees (-180.0 to 180.0).",
+        examples=[0.0],
+    )
+    target_spin_crit: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=0.80,
+        description="Pre-impact target spin rate as fraction of critical breakup speed (0.0 to 0.80).",
+        examples=[0.0],
+    )
+    target_core_fraction: float = Field(
+        default=0.30,
+        ge=0.10,
+        le=0.70,
+        description="Target initial iron core mass fraction (0.10 to 0.70).",
+        examples=[0.3],
+    )
+    projectile_core_fraction: float = Field(
+        default=0.30,
+        ge=0.10,
+        le=0.70,
+        description="Projectile initial iron core mass fraction (0.10 to 0.70).",
+        examples=[0.3],
+    )
 
-    @field_validator("initial_core_fraction", mode="before")
+    @field_validator(
+        "initial_core_fraction",
+        "target_core_fraction",
+        "projectile_core_fraction",
+        mode="before",
+    )
     @classmethod
     def _default_core_fraction(cls, value: Any) -> Any:
-        return 0.3 if value is None else value
+        return 0.30 if value is None else value
 
-    @field_validator("spin_rate", mode="before")
+    @field_validator(
+        "spin_rate",
+        "target_spin_crit",
+        "orbital_inclination_deg",
+        "target_obliquity_deg",
+        "projectile_obliquity_deg",
+        mode="before",
+    )
     @classmethod
-    def _default_spin_rate(cls, value: Any) -> Any:
+    def _default_zero_float(cls, value: Any) -> Any:
         return 0.0 if value is None else value
 
 
@@ -96,6 +150,8 @@ class PredictResponse(BaseModel):
     second_remnant_mass: float
     debris_mass_fraction: float
     largest_remnant_iron_fraction: float
+    post_impact_core_fraction: float
+    net_angular_momentum_ratio: float
     super_mercury_candidate: bool
     escape_velocity_kms: float
     v_mutual: float
@@ -257,7 +313,15 @@ def presets() -> PresetsResponse:
     return PresetsResponse(presets=CURATED_PRESETS)
 
 
-FEATURE_META = [("M_tar", "Target Mass (M_tar)"), ("gamma", "Mass Ratio (γ)"), ("b", "Impact Parameter (b)"), ("v_mutual", "Velocity Ratio (v/v_esc)"), ("core_fraction", "Core Fraction (Z_tar)"), ("spin_rate", "Spin Rate (Ω)")]
+FEATURE_META = [
+    ("M_tar", "Target Mass (M_tar)"),
+    ("gamma", "Mass Ratio (γ)"),
+    ("b", "Impact Parameter (b)"),
+    ("v_mutual", "Velocity Ratio (v/v_esc)"),
+    ("target_core_fraction", "Target Core Fraction (Z_tar)"),
+    ("projectile_core_fraction", "Impactor Core Fraction (Z_imp)"),
+    ("target_spin_crit", "Target Spin (ω/ω_crit)"),
+]
 
 def compute_attributions(explainer, classifier, features: np.ndarray, class_idx: int) -> list[FeatureAttribution]:
     active = explainer if explainer is not None else shap.TreeExplainer(classifier)
@@ -283,11 +347,82 @@ def predict(payload: PredictRequest) -> PredictResponse:
     gamma = m_imp / m_tar
     b = math.sin(math.radians(payload.impact_angle_deg))
     v_mutual = payload.impact_velocity_kms / v_esc
-    core_fraction = float(np.clip(payload.initial_core_fraction, 0.1, 0.7))
-    spin_rate = float(np.clip(payload.spin_rate, 0.0, 0.8))
+
+    raw_tar_core = (
+        payload.target_core_fraction
+        if "target_core_fraction" in payload.model_fields_set
+        else (
+            payload.initial_core_fraction
+            if "initial_core_fraction" in payload.model_fields_set
+            else payload.target_core_fraction
+        )
+    )
+    raw_spin = (
+        payload.target_spin_crit
+        if "target_spin_crit" in payload.model_fields_set
+        else (
+            payload.spin_rate
+            if "spin_rate" in payload.model_fields_set
+            else payload.target_spin_crit
+        )
+    )
+
+    target_core_fraction = float(np.clip(raw_tar_core, 0.10, 0.70))
+    projectile_core_fraction = float(np.clip(payload.projectile_core_fraction, 0.10, 0.70))
+    target_spin_crit = float(np.clip(raw_spin, 0.0, 0.80))
+
+    inc_rad = math.radians(float(payload.orbital_inclination_deg))
+    tar_obliq_rad = math.radians(float(payload.target_obliquity_deg))
+    imp_obliq_rad = math.radians(float(payload.projectile_obliquity_deg))
+
+    # Spin-orbit alignment projections relative to the inclined orbital plane
+    tar_alignment = math.cos(tar_obliq_rad - inc_rad)
+    imp_alignment = math.cos(imp_obliq_rad - inc_rad)
+
+    effective_spin = float(np.clip(target_spin_crit * max(0.0, tar_alignment), 0.0, 0.80))
+    effective_b = float(
+        np.clip(
+            b * math.cos(inc_rad) + math.sin(inc_rad) * 0.35 * (1.0 - b),
+            0.0,
+            1.0,
+        )
+    )
+    effective_v_mutual = float(
+        v_mutual
+        * (
+            1.0
+            + 0.08 * target_spin_crit * max(0.0, -tar_alignment)
+            + 0.03 * gamma * target_spin_crit * max(0.0, -imp_alignment)
+        )
+    )
+
+    # Dimensionless net angular momentum vector sum (orbital + target/impactor spin)
+    l_orb_mag = b * v_mutual
+    l_orb_vec = np.array([0.0, l_orb_mag * math.sin(inc_rad), l_orb_mag * math.cos(inc_rad)])
+    l_tar_mag = 0.4 * (1.0 / (1.0 + gamma)) * target_spin_crit
+    l_tar_vec = np.array(
+        [0.0, l_tar_mag * math.sin(tar_obliq_rad), l_tar_mag * math.cos(tar_obliq_rad)]
+    )
+    l_imp_mag = 0.4 * (gamma / (1.0 + gamma)) * (0.25 * target_spin_crit)
+    l_imp_vec = np.array(
+        [0.0, l_imp_mag * math.sin(imp_obliq_rad), l_imp_mag * math.cos(imp_obliq_rad)]
+    )
+    net_angular_momentum_ratio = round(
+        float(np.linalg.norm(l_orb_vec + l_tar_vec + l_imp_vec)), 6
+    )
 
     features = np.array(
-        [[m_tar, gamma, b, v_mutual, core_fraction, spin_rate]],
+        [
+            [
+                m_tar,
+                gamma,
+                effective_b,
+                effective_v_mutual,
+                target_core_fraction,
+                projectile_core_fraction,
+                effective_spin,
+            ]
+        ],
         dtype=np.float32,
     )
 
@@ -306,12 +441,14 @@ def predict(payload: PredictRequest) -> PredictResponse:
     largest_remnant_iron_fraction = (
         float(np.clip(reg_pred[3], 0.0, 1.0))
         if len(reg_pred) >= 4
-        else core_fraction
+        else target_core_fraction
     )
     rounded_iron_fraction = round(largest_remnant_iron_fraction, 6)
     super_mercury_candidate = rounded_iron_fraction > 0.55
     is_extrapolated = bool(gamma > 1.0 or v_mutual > 25.0)
-    feature_attributions = compute_attributions(getattr(app.state, "explainer", None), classifier, features, best_idx)
+    feature_attributions = compute_attributions(
+        getattr(app.state, "explainer", None), classifier, features, best_idx
+    )
 
     return PredictResponse(
         regime=predicted_regime,
@@ -320,6 +457,8 @@ def predict(payload: PredictRequest) -> PredictResponse:
         second_remnant_mass=round(second_remnant_mass, 6),
         debris_mass_fraction=round(debris_mass_fraction, 6),
         largest_remnant_iron_fraction=rounded_iron_fraction,
+        post_impact_core_fraction=rounded_iron_fraction,
+        net_angular_momentum_ratio=net_angular_momentum_ratio,
         super_mercury_candidate=super_mercury_candidate,
         escape_velocity_kms=round(v_esc, 6),
         v_mutual=round(v_mutual, 6),

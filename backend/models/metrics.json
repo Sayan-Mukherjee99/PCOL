@@ -12,8 +12,9 @@
     "gamma",
     "b",
     "v_mutual",
-    "core_fraction",
-    "spin_rate"
+    "target_core_fraction",
+    "projectile_core_fraction",
+    "target_spin_crit"
   ],
   "regression_targets": [
     "largest_remnant_mass",
@@ -29,11 +30,11 @@
   ],
   "validation_accuracy": 0.968817,
   "r2_scores": {
-    "overall_mean": 0.896794,
-    "largest_remnant_mass": 0.98008,
-    "second_remnant_mass": 0.843427,
-    "debris_mass_fraction": 0.993621,
-    "largest_remnant_iron_fraction": 0.77005
+    "overall_mean": 0.89717,
+    "largest_remnant_mass": 0.9804,
+    "second_remnant_mass": 0.842503,
+    "debris_mass_fraction": 0.993744,
+    "largest_remnant_iron_fraction": 0.772034
   },
-  "trained_at_utc": "2026-12-13T13:31:29.980349+00:00"
+  "trained_at_utc": "2026-12-13T14:41:49.220577+00:00"
 }

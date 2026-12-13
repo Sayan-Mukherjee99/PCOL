@@ -42,8 +42,9 @@ FEATURE_COLUMNS = [
     "gamma",
     "b",
     "v_mutual",
-    "core_fraction",
-    "spin_rate",
+    "target_core_fraction",
+    "projectile_core_fraction",
+    "target_spin_crit",
 ]
 TARGET_COLUMNS = [
     "largest_remnant_mass",
@@ -158,22 +159,27 @@ def _prepare_single_dataframe(raw_df: pd.DataFrame, source_name: str) -> pd.Data
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=REQUIRED_COLUMNS).reset_index(drop=True)
 
-    df["core_fraction"] = _extract_numeric_with_default(
-        df, ("core_fraction", "ztarg"), DEFAULT_CORE_FRACTION
+    df["target_core_fraction"] = _extract_numeric_with_default(
+        df, ("target_core_fraction", "core_fraction", "ztarg"), DEFAULT_CORE_FRACTION
     )
-    df["spin_rate"] = _extract_numeric_with_default(
-        df, ("spin_rate", "spin_speed"), DEFAULT_SPIN_RATE
+    df["projectile_core_fraction"] = _extract_numeric_with_default(
+        df, ("projectile_core_fraction", "zimp"), DEFAULT_CORE_FRACTION
+    )
+    df["target_spin_crit"] = _extract_numeric_with_default(
+        df, ("target_spin_crit", "spin_rate", "spin_speed"), DEFAULT_SPIN_RATE
     )
 
-    if "largest_remnant_iron_fraction" in df.columns:
+    if "post_impact_core_fraction" in df.columns:
+        raw_z_lr = pd.to_numeric(df["post_impact_core_fraction"], errors="coerce")
+    elif "largest_remnant_iron_fraction" in df.columns:
         raw_z_lr = pd.to_numeric(df["largest_remnant_iron_fraction"], errors="coerce")
     elif "Z_lr" in df.columns:
         raw_z_lr = pd.to_numeric(df["Z_lr"], errors="coerce")
     else:
-        raw_z_lr = df["core_fraction"]
+        raw_z_lr = df["target_core_fraction"]
 
     df["largest_remnant_iron_fraction"] = np.clip(
-        raw_z_lr.fillna(df["core_fraction"]).to_numpy(dtype=np.float64),
+        raw_z_lr.fillna(df["target_core_fraction"]).to_numpy(dtype=np.float64),
         0.0,
         1.0,
     )
@@ -209,7 +215,12 @@ def load_and_prepare_data(
     df = pd.concat(prepared_frames, ignore_index=True)
     print(f"\nMerged dataset rows: {len(df):,} across {len(paths)} file(s)")
     print("\nFeature & target input summary:")
-    summary_cols = REQUIRED_COLUMNS + ["core_fraction", "spin_rate", "largest_remnant_iron_fraction"]
+    summary_cols = REQUIRED_COLUMNS + [
+        "target_core_fraction",
+        "projectile_core_fraction",
+        "target_spin_crit",
+        "largest_remnant_iron_fraction",
+    ]
     print(df[summary_cols].describe().round(4).to_string())
 
     df["collision_regime"] = df.apply(classify_collision_regime, axis=1)
