@@ -7,10 +7,12 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
+import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
 import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
+import { getPresetShortLabel } from "../lib/presets";
 import type { PredictRequest, PredictResponse } from "../types/api";
 
 interface SimulationRunEntry {
@@ -30,13 +32,6 @@ const REGIME_PILL_STYLES: Record<string, string> = {
     "bg-[#FF9F0A]/14 text-[#A85A00] border-[#FF9F0A]/30",
   "Catastrophic Disruption":
     "bg-[#FF3B30]/12 text-[#C41E16] border-[#FF3B30]/25",
-};
-
-const PRESET_SHORT_LABELS: Record<string, string> = {
-  "theia-impact": "Theia Impact",
-  "mercury-mantle-stripping": "Mercury Strip",
-  "super-earth-disruption": "Super-Earth",
-  "gentle-accretion": "Gentle Merger",
 };
 
 export function DashboardPage() {
@@ -188,14 +183,13 @@ export function DashboardPage() {
             <div className="grid grid-cols-2 gap-1.5 pt-1">
               {presets.map((preset) => {
                 const active = preset.id === activePresetId;
-                const shortLabel =
-                  PRESET_SHORT_LABELS[preset.id] ?? preset.name.split(" (")[0];
+                const shortLabel = getPresetShortLabel(preset);
                 return (
                   <button
                     key={preset.id}
                     type="button"
                     onClick={() => selectPreset(preset)}
-                    className={`whitespace-nowrap rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition-colors border ${
+                    className={`min-w-0 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors border ${
                       active
                         ? "bg-white text-[#1D1D1F] border-black/[0.08] shadow-sm"
                         : "bg-transparent text-[#6E6E73] border-transparent hover:bg-white/60 hover:text-[#1D1D1F]"
@@ -289,6 +283,8 @@ export function DashboardPage() {
             )}
           </button>
 
+          <CopyShareLinkButton params={params} className="w-full h-9 text-[12px]" />
+
           <div className="flex items-center justify-between text-[11px] text-[#6E6E73]">
             <span className="inline-flex items-center gap-1.5">
               <CheckCircle2
@@ -308,13 +304,13 @@ export function DashboardPage() {
       </aside>
 
       {/* Main Workspace (bg-[#FFFFFF]) */}
-      <main className="flex-1 bg-white p-4 sm:p-5 lg:overflow-y-auto flex flex-col gap-4">
+      <main className="flex-1 min-w-0 bg-white p-4 sm:p-5 lg:overflow-y-auto flex flex-col gap-4">
         {/* Top KPI Strip: 4 Crisp Metric Cards */}
         <section
           aria-label="Key telemetry metrics"
-          className="grid grid-cols-2 xl:grid-cols-4 gap-3.5"
+          className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5"
         >
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Predicted Outcome
             </p>
@@ -323,18 +319,18 @@ export function DashboardPage() {
                 {prediction?.regime ?? "—"}
               </p>
               {prediction && (
-                <span className="tabular-nums text-[12px] font-semibold text-[#0071E3]">
+                <span className="shrink-0 tabular-nums text-[12px] font-semibold text-[#0071E3]">
                   {topProb.toFixed(1)}%
                 </span>
               )}
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Largest Remnant Mass
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${largestRemnant.toFixed(3)} M⊕` : "—"}
               </p>
@@ -346,11 +342,11 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Ejected Debris %
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${debrisPct.toFixed(1)}%` : "—"}
               </p>
@@ -362,11 +358,11 @@ export function DashboardPage() {
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
+          <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
             <p className="text-[11px] font-medium text-[#6E6E73]">
               Energy Ratio v / v_esc
             </p>
-            <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction ? `${prediction.v_mutual.toFixed(3)}×` : "—"}
               </p>
@@ -381,7 +377,7 @@ export function DashboardPage() {
 
         {/* Middle Split Row: 3D Collision Viewport (60%) + Live Phase Space Plot (40%) */}
         <section className="grid grid-cols-1 lg:grid-cols-10 gap-4 items-stretch">
-          <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[380px]">
+          <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[300px] sm:min-h-[380px]">
             <CollisionViewport3D
               params={params}
               prediction={prediction}

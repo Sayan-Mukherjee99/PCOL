@@ -1,5 +1,5 @@
 import { Component, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Line, OrbitControls, Stars } from "@react-three/drei";
 import { RotateCcw } from "lucide-react";
 import * as THREE from "three";
@@ -122,6 +122,20 @@ function CollisionScene({
   replayNonce,
   onPhaseChange,
 }: SceneProps) {
+  const { camera, size } = useThree();
+  const hasFramedRef = useRef(false);
+
+  useEffect(() => {
+    if (hasFramedRef.current || size.height === 0) return;
+    hasFramedRef.current = true;
+    const aspect = size.width / size.height;
+    if (aspect < 1.15) {
+      const zoomFactor = 1.15 / Math.max(0.7, aspect);
+      camera.position.z = 9.6 * zoomFactor;
+      camera.updateProjectionMatrix();
+    }
+  }, [camera, size.width, size.height]);
+
   const targetRef = useRef<THREE.Mesh>(null);
   const projectileRef = useRef<THREE.Mesh>(null);
   const shockwaveRef = useRef<THREE.Mesh>(null);
@@ -581,11 +595,11 @@ function CollisionScene({
       </instancedMesh>
 
       <OrbitControls
-        target={[-1.6, 0.35, 0]}
+        target={[-2.15, 0.35, 0]}
         enableDamping
         dampingFactor={0.06}
         minDistance={3.2}
-        maxDistance={16}
+        maxDistance={18}
       />
     </>
   );
@@ -604,11 +618,11 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
   const dotClass = REGIME_DOT_COLOR[regime] ?? "bg-[#0071E3]";
 
   return (
-    <div className="relative h-[430px] lg:h-full min-h-[430px] w-full bg-[#0B0D14] select-none">
+    <div className="relative h-[300px] sm:h-[400px] lg:h-full min-h-[300px] sm:min-h-[400px] lg:min-h-[430px] w-full bg-[#0B0D14] select-none">
       <ViewportErrorBoundary>
         <Canvas
           dpr={[1, 2]}
-          camera={{ position: [-1.6, 2.2, 8.8], fov: 44 }}
+          camera={{ position: [-2.15, 2.15, 9.6], fov: 46 }}
           gl={{ antialias: true }}
         >
           <CollisionScene {...props} replayNonce={replayNonce} />
