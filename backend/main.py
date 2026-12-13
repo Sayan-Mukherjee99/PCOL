@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import shap
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,6 +80,13 @@ class PredictRequest(BaseModel):
         return 0.0 if value is None else value
 
 
+class FeatureAttribution(BaseModel):
+    feature: str
+    label: str
+    contribution_pct: float
+    shap_value: float
+
+
 class PredictResponse(BaseModel):
     """Predicted collision regime, remnant masses, debris fraction, and derived physics."""
 
@@ -93,6 +101,8 @@ class PredictResponse(BaseModel):
     v_mutual: float
     impact_parameter_b: float
     gamma: float
+    is_extrapolated: bool
+    feature_attributions: list[FeatureAttribution]
 
 
 class PresetScenario(BaseModel):
@@ -178,6 +188,8 @@ def load_artifacts(app: FastAPI) -> None:
     app.state.classifier = joblib.load(classifier_path)
     app.state.regressor = joblib.load(regressor_path)
     app.state.label_encoder = joblib.load(encoder_path)
+    exp_path = MODELS_DIR / "explainer.joblib"
+    app.state.explainer = joblib.load(exp_path) if exp_path.exists() else shap.TreeExplainer(app.state.classifier)
     app.state.metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 
 
@@ -245,6 +257,17 @@ def presets() -> PresetsResponse:
     return PresetsResponse(presets=CURATED_PRESETS)
 
 
+FEATURE_META = [("M_tar", "Target Mass (M_tar)"), ("gamma", "Mass Ratio (γ)"), ("b", "Impact Parameter (b)"), ("v_mutual", "Velocity Ratio (v/v_esc)"), ("core_fraction", "Core Fraction (Z_tar)"), ("spin_rate", "Spin Rate (Ω)")]
+
+def compute_attributions(explainer, classifier, features: np.ndarray, class_idx: int) -> list[FeatureAttribution]:
+    active = explainer if explainer is not None else shap.TreeExplainer(classifier)
+    raw = active.shap_values(features)
+    vals = np.asarray(raw[class_idx][0], dtype=np.float64) if isinstance(raw, list) else (np.asarray(raw, dtype=np.float64)[0, :, class_idx] if np.asarray(raw).ndim == 3 else np.asarray(raw, dtype=np.float64)[0])
+    denom = float(np.sum(np.abs(vals)))
+    out = [FeatureAttribution(feature=k, label=lbl, contribution_pct=round((float(vals[i]) / denom) * 100.0, 2) if denom > 1e-12 else 0.0, shap_value=round(float(vals[i]), 6)) for i, (k, lbl) in enumerate(FEATURE_META)]
+    out.sort(key=lambda x: abs(x.contribution_pct), reverse=True)
+    return out
+
 @app.post("/predict", response_model=PredictResponse)
 def predict(payload: PredictRequest) -> PredictResponse:
     """Transform physical inputs into SPH features and predict collision outcomes."""
@@ -287,6 +310,8 @@ def predict(payload: PredictRequest) -> PredictResponse:
     )
     rounded_iron_fraction = round(largest_remnant_iron_fraction, 6)
     super_mercury_candidate = rounded_iron_fraction > 0.55
+    is_extrapolated = bool(gamma > 1.0 or v_mutual > 25.0)
+    feature_attributions = compute_attributions(getattr(app.state, "explainer", None), classifier, features, best_idx)
 
     return PredictResponse(
         regime=predicted_regime,
@@ -300,4 +325,6 @@ def predict(payload: PredictRequest) -> PredictResponse:
         v_mutual=round(v_mutual, 6),
         impact_parameter_b=round(b, 6),
         gamma=round(gamma, 6),
+        is_extrapolated=is_extrapolated,
+        feature_attributions=feature_attributions,
     )

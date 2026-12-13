@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   GitMerge,
@@ -9,6 +10,7 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
+import { ParameterAttributionCard } from "../components/lab/ParameterAttributionCard";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
@@ -360,9 +362,20 @@ export function DashboardPage() {
           className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5"
         >
           <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
-            <p className="text-[11px] font-medium text-[#6E6E73]">
-              Predicted Outcome
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-[#6E6E73]">
+                Predicted Outcome
+              </p>
+              {prediction?.is_extrapolated && (
+                <span
+                  title="Input exceeds SPH training bounds (γ > 1.0 or v/v_esc > 25)"
+                  className="inline-flex items-center gap-1 rounded-full bg-[#FF9F0A]/14 text-[#A85A00] border border-[#FF9F0A]/30 px-2 py-0.5 text-[10px] font-semibold"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                  <span>Extrapolated Bounds</span>
+                </span>
+              )}
+            </div>
             <div className="mt-1.5 flex items-center justify-between gap-2">
               <p className="truncate text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                 {prediction?.regime ?? "—"}
@@ -461,6 +474,11 @@ export function DashboardPage() {
                 compact
               />
             </div>
+
+            <ParameterAttributionCard
+              attributions={prediction?.feature_attributions}
+              regime={prediction?.regime}
+            />
           </div>
         </section>
 
