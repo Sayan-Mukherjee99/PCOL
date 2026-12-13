@@ -1,6 +1,7 @@
 import { type CSSProperties, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
+import { PARAM_BOUNDS } from "../../lib/presets";
 import type { PredictRequest } from "../../types/api";
 
 interface CompactSliderProps {
@@ -92,16 +93,12 @@ export function AdvancedAnglesSection({
 }: AdvancedAnglesSectionProps) {
   const [isOpen, setIsOpen] = useState(false);
 
-  const orbitalInclination = params.orbital_inclination_deg ?? 0;
-  const targetObliquity = params.target_obliquity_deg ?? 0;
-  const projectileObliquity = params.projectile_obliquity_deg ?? 0;
-  const targetSpinCrit = params.target_spin_crit ?? params.spin_rate ?? 0;
-  const targetCorePct = Math.round(
-    (params.target_core_fraction ?? params.initial_core_fraction ?? 0.3) * 100
-  );
-  const projectileCorePct = Math.round(
-    (params.projectile_core_fraction ?? 0.3) * 100
-  );
+  const orbitalInclination = params.orbital_inclination_deg;
+  const targetObliquity = params.target_obliquity_deg;
+  const projectileObliquity = params.projectile_obliquity_deg;
+  const targetSpinCrit = params.target_spin_crit;
+  const targetCorePct = Math.round(params.target_core_fraction * 100);
+  const projectileCorePct = Math.round(params.projectile_core_fraction * 100);
 
   return (
     <div className="pt-2 border-t border-black/[0.06]">
@@ -138,12 +135,12 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-orbital-inclination`}
                 label="Orbital Inclination"
                 value={orbitalInclination}
-                min={0}
-                max={45}
+                min={PARAM_BOUNDS.orbital_inclination_deg.min}
+                max={PARAM_BOUNDS.orbital_inclination_deg.max}
                 step={1}
-                minLabel="0°"
-                maxLabel="45°"
-                formattedValue={`${Math.round(orbitalInclination)}°`}
+                minLabel="-90°"
+                maxLabel="+90°"
+                formattedValue={formatSignedDegrees(orbitalInclination)}
                 onChange={(v) => onUpdateParam("orbital_inclination_deg", v)}
               />
 
@@ -151,12 +148,12 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-target-obliquity`}
                 label="Target Spin Tilt"
                 value={targetObliquity}
-                min={-180}
-                max={180}
-                step={5}
-                minLabel="-180°"
-                maxLabel="+180°"
-                formattedValue={formatSignedDegrees(targetObliquity)}
+                min={PARAM_BOUNDS.target_obliquity_deg.min}
+                max={PARAM_BOUNDS.target_obliquity_deg.max}
+                step={1}
+                minLabel="0°"
+                maxLabel="180°"
+                formattedValue={`${Math.round(targetObliquity)}°`}
                 onChange={(v) => onUpdateParam("target_obliquity_deg", v)}
               />
 
@@ -164,12 +161,12 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-projectile-obliquity`}
                 label="Projectile Spin Tilt"
                 value={projectileObliquity}
-                min={-180}
-                max={180}
-                step={5}
-                minLabel="-180°"
-                maxLabel="+180°"
-                formattedValue={formatSignedDegrees(projectileObliquity)}
+                min={PARAM_BOUNDS.projectile_obliquity_deg.min}
+                max={PARAM_BOUNDS.projectile_obliquity_deg.max}
+                step={1}
+                minLabel="0°"
+                maxLabel="180°"
+                formattedValue={`${Math.round(projectileObliquity)}°`}
                 onChange={(v) => onUpdateParam("projectile_obliquity_deg", v)}
               />
 
@@ -177,13 +174,17 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-target-spin-crit`}
                 label="Target Spin Rate"
                 value={targetSpinCrit}
-                min={0.0}
-                max={0.8}
+                min={PARAM_BOUNDS.target_spin_crit.min}
+                max={PARAM_BOUNDS.target_spin_crit.max}
                 step={0.05}
-                minLabel="0.00"
-                maxLabel="0.80"
-                formattedValue={targetSpinCrit.toFixed(2)}
-                unit="ω_crit"
+                minLabel="-1.00"
+                maxLabel="+1.00"
+                formattedValue={
+                  targetSpinCrit > 0
+                    ? `+${targetSpinCrit.toFixed(2)}`
+                    : targetSpinCrit.toFixed(2)
+                }
+                unit="ω/ω_c"
                 onChange={(v) => onUpdateParam("target_spin_crit", v)}
               />
 
@@ -191,11 +192,11 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-target-core-fraction`}
                 label="Target Iron Core"
                 value={targetCorePct}
-                min={10}
-                max={70}
+                min={5}
+                max={95}
                 step={5}
-                minLabel="10%"
-                maxLabel="70%"
+                minLabel="5%"
+                maxLabel="95%"
                 formattedValue={`${targetCorePct}%`}
                 unit={`(${(targetCorePct / 100).toFixed(2)})`}
                 onChange={(v) =>
@@ -207,11 +208,11 @@ export function AdvancedAnglesSection({
                 id={`${idPrefix}-projectile-core-fraction`}
                 label="Projectile Iron Core"
                 value={projectileCorePct}
-                min={10}
-                max={70}
+                min={5}
+                max={95}
                 step={5}
-                minLabel="10%"
-                maxLabel="70%"
+                minLabel="5%"
+                maxLabel="95%"
                 formattedValue={`${projectileCorePct}%`}
                 unit={`(${(projectileCorePct / 100).toFixed(2)})`}
                 onChange={(v) =>

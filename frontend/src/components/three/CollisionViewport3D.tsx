@@ -152,26 +152,22 @@ function CollisionScene({
   const projectileMatRef = useRef<THREE.MeshStandardMaterial>(null);
 
   const initialCoreFraction = useMemo(
-    () =>
-      THREE.MathUtils.clamp(
-        params.target_core_fraction ?? params.initial_core_fraction ?? 0.3,
-        0.1,
-        0.7
-      ),
-    [params.target_core_fraction, params.initial_core_fraction]
+    () => THREE.MathUtils.clamp(params.target_core_fraction ?? 0.3, 0.05, 0.95),
+    [params.target_core_fraction]
   );
 
   const projectileCoreFraction = useMemo(
-    () => THREE.MathUtils.clamp(params.projectile_core_fraction ?? 0.3, 0.1, 0.7),
+    () =>
+      THREE.MathUtils.clamp(params.projectile_core_fraction ?? 0.3, 0.05, 0.95),
     [params.projectile_core_fraction]
   );
 
   const postImpactCoreFraction = useMemo(() => {
-    const postCore =
+    const serverCore =
       prediction?.post_impact_core_fraction ??
       prediction?.largest_remnant_iron_fraction;
-    if (postCore !== undefined) {
-      return THREE.MathUtils.clamp(postCore, 0.05, 0.98);
+    if (serverCore !== undefined) {
+      return THREE.MathUtils.clamp(serverCore, 0.05, 0.98);
     }
     if (!prediction) return initialCoreFraction;
     const strippingBoost =
@@ -226,49 +222,36 @@ function CollisionScene({
     [params.projectile_obliquity_deg]
   );
 
-  const targetSpinCrit = params.target_spin_crit ?? params.spin_rate ?? 0;
-
-  const inclinationQuat = useMemo(
-    () =>
-      new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(
-          inclinationRad * 0.45,
-          -inclinationRad * 0.68,
-          inclinationRad * 0.28
-        )
-      ),
-    [inclinationRad]
-  );
-
   // Vertical offset proportional to sin(theta) = b
   const contactY = useMemo(
     () => Math.sin(impactAngleRad) * (rTarget + rProjectile) * 0.9,
     [impactAngleRad, rTarget, rProjectile]
   );
 
-  const startPos = useMemo(
-    () =>
-      new THREE.Vector3(-4.9, contactY * 1.45 + 0.2, 0.35).applyQuaternion(
-        inclinationQuat
-      ),
-    [contactY, inclinationQuat]
-  );
   const contactPos = useMemo(
-    () =>
-      new THREE.Vector3(-(rTarget * 0.42), contactY, 0).applyQuaternion(
-        inclinationQuat
-      ),
-    [rTarget, contactY, inclinationQuat]
+    () => new THREE.Vector3(-(rTarget * 0.42), contactY, 0),
+    [rTarget, contactY]
   );
 
+  // Tilt the incoming trajectory plane around the X-axis by orbital_inclination_deg
+  const startPos = useMemo(() => {
+    const dy = contactY * 0.45 + 0.2;
+    const dz = 0.35;
+    const tiltedY = dy * Math.cos(inclinationRad) - dz * Math.sin(inclinationRad);
+    const tiltedZ = dy * Math.sin(inclinationRad) + dz * Math.cos(inclinationRad);
+    return new THREE.Vector3(-4.9, contactY + tiltedY, tiltedZ);
+  }, [contactY, inclinationRad]);
+
   const approachCurve = useMemo(() => {
+    const midDy = contactY * 0.24 + 0.14;
+    const midDz = 0.16;
     const mid = new THREE.Vector3(
-      -2.45 - rTarget * 0.21,
-      contactY * 1.24 + 0.14,
-      0.16
-    ).applyQuaternion(inclinationQuat);
+      (startPos.x + contactPos.x) * 0.5,
+      contactY + midDy * Math.cos(inclinationRad) - midDz * Math.sin(inclinationRad),
+      midDy * Math.sin(inclinationRad) + midDz * Math.cos(inclinationRad)
+    );
     return new THREE.QuadraticBezierCurve3(startPos, mid, contactPos);
-  }, [startPos, contactPos, contactY, rTarget, inclinationQuat]);
+  }, [startPos, contactPos, contactY, inclinationRad]);
 
   const trajectoryPoints = useMemo(
     () =>
@@ -377,18 +360,19 @@ function CollisionScene({
       const projCoreRatio = THREE.MathUtils.clamp(
         Math.cbrt(projectileCoreFraction),
         0.28,
-        0.92
+        0.95
       );
       projectileCoreRef.current.scale.setScalar(projCoreRatio);
       projectileCoreRef.current.rotation.y += dt * 0.3;
     }
 
-    // Spin around each planet's tilted polar axis (keep cutaway window facing camera)
+    // Spin planet meshes around their tilted polar axis proportional to target_spin_crit
+    const targetSpinSpeed = 0.15 + (params.target_spin_crit ?? 0) * 2.5;
     if (targetSpinRef.current) {
       if (cutaway) {
         targetSpinRef.current.rotation.y = 0;
       } else {
-        targetSpinRef.current.rotation.y += dt * (0.18 + targetSpinCrit * 1.4);
+        targetSpinRef.current.rotation.y += dt * targetSpinSpeed;
       }
     }
     if (projectileSpinRef.current) {
@@ -541,20 +525,22 @@ function CollisionScene({
       // Both bodies continue onward along deflected trajectories with glowing debris trail
       const travel = postT * (1.35 + params.impact_velocity_kms * 0.025);
       const deflectY = Math.max(0.18, Math.sin(impactAngleRad) * 0.65);
+      const inclinedY = deflectY * Math.cos(inclinationRad);
+      const inclinedZ = deflectY * Math.sin(inclinationRad);
 
       projectile.visible = true;
       projectile.position.set(
         contactPos.x + travel * 1.55,
-        contactPos.y + travel * deflectY * 0.72,
-        -travel * 0.15
+        contactPos.y + travel * inclinedY * 0.72,
+        travel * (inclinedZ * 0.72 - 0.15)
       );
       projectile.scale.setScalar(rProjectile * 0.92);
 
       target.visible = true;
       target.position.set(
         travel * 0.35,
-        -travel * deflectY * 0.25,
-        travel * 0.08
+        -travel * inclinedY * 0.25,
+        -travel * inclinedZ * 0.25 + travel * 0.08
       );
       target.scale.setScalar(rTarget * 0.97);
 
@@ -658,7 +644,7 @@ function CollisionScene({
 
       {/* Target Planet */}
       <group ref={targetRef} position={[0, 0, 0]}>
-        <group rotation={[0, 0, -targetObliquityRad]}>
+        <group rotation={[0, 0, targetObliquityRad]}>
           {/* Glowing Polar Spin-Axis Rod */}
           <mesh>
             <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
@@ -754,7 +740,7 @@ function CollisionScene({
 
       {/* Projectile Planet */}
       <group ref={projectileRef} position={startPos}>
-        <group rotation={[0, 0, -projectileObliquityRad]}>
+        <group rotation={[0, 0, projectileObliquityRad]}>
           {/* Glowing Polar Spin-Axis Rod */}
           <mesh>
             <cylinderGeometry args={[0.026, 0.026, 2.75, 16]} />

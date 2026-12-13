@@ -257,7 +257,6 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 decimals={0}
                 onChange={(v) => updateParam("impact_angle_deg", v)}
               />
-
               <AdvancedAnglesSection
                 idPrefix="lab"
                 params={params}
@@ -450,11 +449,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   prediction?.largest_remnant_iron_fraction ??
                   null
                 }
-                initialCoreFraction={
-                  params.target_core_fraction ??
-                  params.initial_core_fraction ??
-                  0.3
-                }
+                initialCoreFraction={params.target_core_fraction}
                 isSuperMercury={prediction?.super_mercury_candidate ?? false}
               />
             </div>
@@ -503,6 +498,17 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 </dt>
                 <dd className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
                   {prediction ? prediction.impact_parameter_b.toFixed(3) : "—"}
+                </dd>
+              </div>
+
+              <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-2.5 border border-black/[0.04]">
+                <dt className="text-[12px] text-[#6E6E73]">
+                  Net Angular Momentum (L_net / L_crit)
+                </dt>
+                <dd className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
+                  {prediction
+                    ? prediction.net_angular_momentum_ratio.toFixed(3)
+                    : "—"}
                 </dd>
               </div>
             </dl>
