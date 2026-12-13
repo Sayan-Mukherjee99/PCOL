@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 import joblib
+import shap
 import numpy as np
 import pandas as pd
 import requests
@@ -302,6 +303,7 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
     joblib.dump(classifier, classifier_path)
     joblib.dump(regressor, regressor_path)
     joblib.dump(label_encoder, encoder_path)
+    joblib.dump(shap.TreeExplainer(classifier), models_dir / "explainer.joblib")
 
     dataset_files = (
         sorted(df["dataset_source"].astype(str).unique().tolist())

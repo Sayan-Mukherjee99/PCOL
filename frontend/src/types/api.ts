@@ -7,6 +7,13 @@ export interface PredictRequest {
   spin_rate?: number;
 }
 
+export interface FeatureAttribution {
+  feature: string;
+  label: string;
+  contribution_pct: number;
+  shap_value: number;
+}
+
 export interface PredictResponse {
   regime: string;
   regime_probabilities: Record<string, number>;
@@ -19,6 +26,8 @@ export interface PredictResponse {
   v_mutual: number;
   impact_parameter_b: number;
   gamma: number;
+  is_extrapolated: boolean;
+  feature_attributions: FeatureAttribution[];
 }
 
 export interface PresetScenario {
