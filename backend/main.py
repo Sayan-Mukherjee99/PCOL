@@ -12,7 +12,10 @@ from typing import Any
 import joblib
 import shap
 import numpy as np
-from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
+try:
+    from .exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
+except ImportError:
+    from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
