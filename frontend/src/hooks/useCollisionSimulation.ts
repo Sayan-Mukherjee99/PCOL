@@ -416,6 +416,25 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     void runPrediction(nextInput, false, `Chain #${nextChainNumber}`, nextChainNumber);
   }, [runPrediction]);
 
+  const resetSimulation = useCallback(() => {
+    const targetPreset =
+      presetsRef.current.find((p) => p.id === activePresetIdRef.current) ??
+      presetsRef.current[0];
+
+    setSimPhase("idle");
+    setSimRunId(0);
+    setChainIndex(null);
+
+    if (targetPreset) {
+      selectPreset(targetPreset);
+    } else {
+      setActivePresetId("theia-impact");
+      setParams(DEFAULT_PARAMS);
+      syncUrlWithParams(DEFAULT_PARAMS);
+      void runPrediction(DEFAULT_PARAMS, false);
+    }
+  }, [runPrediction, selectPreset]);
+
   return {
     presets,
     activePresetId,
@@ -433,6 +452,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     simulateImpact,
     reloadParamsAndSimulate,
     chainRemnantToNextTarget,
+    resetSimulation,
   };
 }
 

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { motion } from "framer-motion";
-import { Activity, CheckCircle2, Loader2, Play, Sparkles } from "lucide-react";
+import { Activity, CheckCircle2, Loader2, Play, RotateCcw, Sparkles } from "lucide-react";
 import { AdvancedAnglesSection } from "./AdvancedAnglesSection";
 import { CoreEnrichmentMeter } from "./CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "./CopyShareLinkButton";
@@ -108,6 +108,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     updateParam,
     selectPreset,
     simulateImpact,
+    resetSimulation,
   } = sim;
 
   const activePreset = presets.find((p) => p.id === activePresetId);
@@ -193,8 +194,8 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
         </p>
       </div>
 
-      {/* Main Bento Grid: Left Controls (4 cols) + Center 3D Viewport (8 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+      {/* Main Bento Grid: Left Controls (4 cols) + Sticky Right 3D Viewport & Controls (8 cols) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* 2. Left Bento Card — Impact Parameters */}
         <div className="lg:col-span-4 bg-[#F5F5F7] rounded-3xl p-6 border border-black/[0.06] flex flex-col justify-between">
           <div>
@@ -265,43 +266,71 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
             </div>
           </div>
 
-          <div className="mt-7 space-y-2.5">
+          <div className="mt-6 space-y-2.5">
             {error && (
               <p className="rounded-2xl bg-[#FF3B30]/10 px-3 py-2 text-[12px] text-[#D70015]">
                 {error}
               </p>
             )}
-            <button
-              type="button"
-              onClick={simulateImpact}
-              disabled={isPredicting}
-              className="apple-pill-primary w-full h-11 text-[14px] font-medium gap-2 disabled:opacity-60"
-            >
-              {isPredicting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Computing Surrogate...</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Simulate Impact</span>
-                </>
-              )}
-            </button>
             <CopyShareLinkButton params={params} className="w-full h-10" />
           </div>
         </div>
 
-        {/* 3. Center Bento Card — 3D Orbital Viewport */}
-        <div className="lg:col-span-8 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14]">
-          <CollisionViewport3D
-            params={params}
-            prediction={prediction}
-            simRunId={simRunId}
-            simPhase={simPhase}
-            onPhaseChange={setSimPhase}
-          />
+        {/* 3. Right Sticky Bento Column — Fixed-Height 3D Orbital Viewport + Start/Reset Bar */}
+        <div className="lg:col-span-8 lg:sticky lg:top-20 flex flex-col gap-3 lg:h-[calc(100vh-110px)] max-h-[680px]">
+          <div className="flex-1 min-h-0 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14]">
+            <CollisionViewport3D
+              params={params}
+              prediction={prediction}
+              simRunId={simRunId}
+              simPhase={simPhase}
+              onPhaseChange={setSimPhase}
+            />
+          </div>
+
+          <div className="shrink-0 bg-[#F5F5F7] rounded-2xl px-4 py-3 border border-black/[0.06] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-[12px] text-[#6E6E73]">
+              <span className="font-medium text-[#1D1D1F]">
+                {prediction?.regime ?? "Ready"}
+              </span>
+              <span>·</span>
+              <span className="tabular-nums">
+                {params.target_mass.toFixed(2)} vs {params.projectile_mass.toFixed(2)} M⊕ at{" "}
+                {params.impact_velocity_kms.toFixed(1)} km/s
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5 ml-auto">
+              <button
+                type="button"
+                onClick={resetSimulation}
+                disabled={isPredicting}
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-4 h-10 text-[13px] font-medium text-[#1D1D1F] shadow-sm transition-colors disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-[#6E6E73]" />
+                <span>Reset</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={simulateImpact}
+                disabled={isPredicting}
+                className="apple-pill-primary h-10 px-6 text-[14px] font-medium gap-2 disabled:opacity-60"
+              >
+                {isPredicting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Computing Surrogate...</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>Start Simulation</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
