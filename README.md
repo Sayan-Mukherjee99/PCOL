@@ -12,7 +12,6 @@ Full-stack astrophysical machine-learning application powered by a real **Smooth
 | **3D Visualization** | Three.js, `@react-three/fiber`, `@react-three/drei` |
 | **Backend API** | Python 3.11+, FastAPI, Uvicorn, Pydantic v2, Joblib, Requests |
 | **Machine Learning & Physics** | XGBoost (`XGBClassifier`, multi-output `XGBRegressor`), scikit-learn, NumPy, Pandas |
-| **Dataset** | [Jingyao Dou et al. SPH Planetary Collision Dataset](https://github.com/JingyaoDOU/PlanetCollisionDataset) (`datasetL.csv`, `13,794` SPH simulations) |
 | **Deployment** | Docker (`python:3.11-slim` + `libgomp1`, port `7860`), environment-configured CORS & `VITE_API_URL` |
 
 ---
