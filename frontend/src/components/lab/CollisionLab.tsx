@@ -1,7 +1,9 @@
 import type { CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { Activity, CheckCircle2, Loader2, Play, Sparkles } from "lucide-react";
+import { CopyShareLinkButton } from "./CopyShareLinkButton";
 import type { CollisionSimulationController } from "../../hooks/useCollisionSimulation";
+import { getPresetShortLabel } from "../../lib/presets";
 import { CollisionViewport3D } from "../three/CollisionViewport3D";
 
 const REGIME_ORDER = [
@@ -144,19 +146,21 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
         <div
           role="tablist"
           aria-label="Astrophysical collision presets"
-          className="inline-flex flex-wrap items-center justify-center gap-1 bg-[#F5F5F7] p-1 rounded-full border border-black/[0.06]"
+          className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 bg-[#F5F5F7] p-1 rounded-2xl sm:rounded-full border border-black/[0.06]"
         >
           {presets.length > 0 ? (
             presets.map((preset) => {
               const isActive = preset.id === activePresetId;
+              const shortLabel = getPresetShortLabel(preset);
               return (
                 <button
                   key={preset.id}
                   role="tab"
                   type="button"
                   aria-selected={isActive}
+                  title={preset.name}
                   onClick={() => selectPreset(preset)}
-                  className={`relative rounded-full px-4 py-1.5 text-[12px] sm:text-[13px] font-medium transition-colors ${
+                  className={`relative whitespace-nowrap rounded-full px-3 sm:px-4 py-1.5 text-[12px] sm:text-[13px] font-medium transition-colors ${
                     isActive
                       ? "text-[#1D1D1F]"
                       : "text-[#6E6E73] hover:text-[#1D1D1F]"
@@ -169,7 +173,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                       className="absolute inset-0 rounded-full bg-white shadow-sm border border-black/[0.04]"
                     />
                   )}
-                  <span className="relative z-10">{preset.name}</span>
+                  <span className="relative z-10">{shortLabel}</span>
                 </button>
               );
             })
@@ -278,6 +282,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 </>
               )}
             </button>
+            <CopyShareLinkButton params={params} className="w-full h-10" />
           </div>
         </div>
 
@@ -480,7 +485,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           </div>
 
           {/* Live SPH Model Accuracy Badge from /health */}
-          <div className="mt-4 flex items-center justify-between rounded-full bg-white px-3.5 py-2 border border-black/[0.06]">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl sm:rounded-full bg-white px-3.5 py-2 border border-black/[0.06]">
             <div className="flex items-center gap-2 text-[12px] font-medium text-[#1D1D1F]">
               <CheckCircle2
                 className={`h-3.5 w-3.5 ${

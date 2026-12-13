@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchHealth, fetchPresets, predictCollision } from "../lib/api";
+import {
+  findMatchingPresetId,
+  parseParamsFromSearch,
+  syncUrlWithParams,
+} from "../lib/presets";
 import type {
   HealthResponse,
   PredictRequest,
@@ -26,9 +31,22 @@ export interface UseCollisionSimulationOptions {
 }
 
 export function useCollisionSimulation(options?: UseCollisionSimulationOptions) {
+  const initialQueryRef = useRef<{
+    params: PredictRequest;
+    hasQueryParams: boolean;
+  } | null>(null);
+  if (initialQueryRef.current === null) {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    initialQueryRef.current = parseParamsFromSearch(search, DEFAULT_PARAMS);
+  }
+
   const [presets, setPresets] = useState<PresetScenario[]>([]);
-  const [activePresetId, setActivePresetId] = useState<string>("theia-impact");
-  const [params, setParams] = useState<PredictRequest>(DEFAULT_PARAMS);
+  const [activePresetId, setActivePresetId] = useState<string>(
+    initialQueryRef.current.hasQueryParams ? "custom" : "theia-impact"
+  );
+  const [params, setParams] = useState<PredictRequest>(
+    initialQueryRef.current.params
+  );
   const [prediction, setPrediction] = useState<PredictResponse | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
@@ -87,13 +105,32 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     []
   );
 
+  // Sync URL query params whenever slider params settle
+  useEffect(() => {
+    if (animFrameRef.current === null) {
+      syncUrlWithParams(params);
+    }
+  }, [params]);
+
   // Hydrate presets, health badge, and initial prediction on mount
   useEffect(() => {
     const controller = new AbortController();
+    const initialFromUrl = initialQueryRef.current;
+
+    if (initialFromUrl?.hasQueryParams) {
+      syncUrlWithParams(initialFromUrl.params);
+      void runPrediction(initialFromUrl.params, false);
+    }
 
     fetchPresets(controller.signal)
       .then((res) => {
         setPresets(res.presets);
+        if (initialFromUrl?.hasQueryParams) {
+          setActivePresetId(
+            findMatchingPresetId(paramsRef.current, res.presets)
+          );
+          return;
+        }
         if (res.presets.length > 0) {
           const first = res.presets[0];
           setActivePresetId(first.id);
@@ -104,11 +141,15 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
             impact_angle_deg: first.impact_angle_deg,
           };
           setParams(initial);
+          syncUrlWithParams(initial);
           void runPrediction(initial, false);
         }
       })
       .catch(() => {
-        void runPrediction(DEFAULT_PARAMS, false);
+        if (!controller.signal.aborted && !initialFromUrl?.hasQueryParams) {
+          syncUrlWithParams(DEFAULT_PARAMS);
+          void runPrediction(DEFAULT_PARAMS, false);
+        }
       });
 
     fetchHealth(controller.signal)
@@ -153,6 +194,8 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
       }
+
+      syncUrlWithParams(target);
 
       const durationMs = 420;
       const startTime = performance.now();
