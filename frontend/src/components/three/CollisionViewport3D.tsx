@@ -790,6 +790,12 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
   const regime = props.prediction?.regime ?? "Analyzing";
   const dotClass = REGIME_DOT_COLOR[regime] ?? "bg-[#0071E3]";
 
+  useEffect(() => {
+    if (props.simRunId === 0) {
+      setReplayNonce(0);
+    }
+  }, [props.simRunId]);
+
   return (
     <div className="relative h-[300px] sm:h-[400px] lg:h-full min-h-[300px] sm:min-h-[400px] lg:min-h-[430px] w-full bg-[#0B0D14] select-none">
       <ViewportErrorBoundary>
