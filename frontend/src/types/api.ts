@@ -3,8 +3,12 @@ export interface PredictRequest {
   projectile_mass: number;
   impact_velocity_kms: number;
   impact_angle_deg: number;
-  initial_core_fraction?: number;
-  spin_rate?: number;
+  orbital_inclination_deg: number;
+  target_obliquity_deg: number;
+  projectile_obliquity_deg: number;
+  target_spin_crit: number;
+  target_core_fraction: number;
+  projectile_core_fraction: number;
 }
 
 export interface FeatureAttribution {
@@ -20,8 +24,10 @@ export interface PredictResponse {
   largest_remnant_mass: number;
   second_remnant_mass: number;
   debris_mass_fraction: number;
+  post_impact_core_fraction: number;
   largest_remnant_iron_fraction: number;
   super_mercury_candidate: boolean;
+  net_angular_momentum_ratio: number;
   escape_velocity_kms: number;
   v_mutual: number;
   impact_parameter_b: number;
@@ -38,8 +44,12 @@ export interface PresetScenario {
   projectile_mass: number;
   impact_velocity_kms: number;
   impact_angle_deg: number;
-  initial_core_fraction?: number;
-  spin_rate?: number;
+  orbital_inclination_deg: number;
+  target_obliquity_deg: number;
+  projectile_obliquity_deg: number;
+  target_spin_crit: number;
+  target_core_fraction: number;
+  projectile_core_fraction: number;
 }
 
 export interface PresetsResponse {
@@ -58,6 +68,7 @@ export interface HealthResponse {
       second_remnant_mass: number;
       debris_mass_fraction: number;
       largest_remnant_iron_fraction?: number;
+      post_impact_core_fraction?: number;
     };
     train_row_count: number;
     validation_row_count: number;

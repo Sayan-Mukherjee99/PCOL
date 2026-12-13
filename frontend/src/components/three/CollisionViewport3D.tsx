@@ -140,6 +140,8 @@ function CollisionScene({
 
   const targetRef = useRef<THREE.Group>(null);
   const projectileRef = useRef<THREE.Group>(null);
+  const targetSpinRef = useRef<THREE.Group>(null);
+  const projectileSpinRef = useRef<THREE.Group>(null);
   const targetCoreRef = useRef<THREE.Mesh>(null);
   const projectileCoreRef = useRef<THREE.Mesh>(null);
   const shockwaveRef = useRef<THREE.Mesh>(null);
@@ -150,17 +152,22 @@ function CollisionScene({
   const projectileMatRef = useRef<THREE.MeshStandardMaterial>(null);
 
   const initialCoreFraction = useMemo(
-    () => THREE.MathUtils.clamp(params.initial_core_fraction ?? 0.3, 0.1, 0.7),
-    [params.initial_core_fraction]
+    () => THREE.MathUtils.clamp(params.target_core_fraction ?? 0.3, 0.05, 0.95),
+    [params.target_core_fraction]
+  );
+
+  const projectileCoreFraction = useMemo(
+    () =>
+      THREE.MathUtils.clamp(params.projectile_core_fraction ?? 0.3, 0.05, 0.95),
+    [params.projectile_core_fraction]
   );
 
   const postImpactCoreFraction = useMemo(() => {
-    if (prediction?.largest_remnant_iron_fraction !== undefined) {
-      return THREE.MathUtils.clamp(
-        prediction.largest_remnant_iron_fraction,
-        0.05,
-        0.98
-      );
+    const serverCore =
+      prediction?.post_impact_core_fraction ??
+      prediction?.largest_remnant_iron_fraction;
+    if (serverCore !== undefined) {
+      return THREE.MathUtils.clamp(serverCore, 0.05, 0.98);
     }
     if (!prediction) return initialCoreFraction;
     const strippingBoost =
@@ -200,29 +207,51 @@ function CollisionScene({
     [params.impact_angle_deg]
   );
 
+  const inclinationRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.orbital_inclination_deg ?? 0),
+    [params.orbital_inclination_deg]
+  );
+
+  const targetObliquityRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.target_obliquity_deg ?? 0),
+    [params.target_obliquity_deg]
+  );
+
+  const projectileObliquityRad = useMemo(
+    () => THREE.MathUtils.degToRad(params.projectile_obliquity_deg ?? 0),
+    [params.projectile_obliquity_deg]
+  );
+
   // Vertical offset proportional to sin(theta) = b
   const contactY = useMemo(
     () => Math.sin(impactAngleRad) * (rTarget + rProjectile) * 0.9,
     [impactAngleRad, rTarget, rProjectile]
   );
 
-  const startPos = useMemo(
-    () => new THREE.Vector3(-4.9, contactY * 1.45 + 0.2, 0.35),
-    [contactY]
-  );
   const contactPos = useMemo(
     () => new THREE.Vector3(-(rTarget * 0.42), contactY, 0),
     [rTarget, contactY]
   );
 
+  // Tilt the incoming trajectory plane around the X-axis by orbital_inclination_deg
+  const startPos = useMemo(() => {
+    const dy = contactY * 0.45 + 0.2;
+    const dz = 0.35;
+    const tiltedY = dy * Math.cos(inclinationRad) - dz * Math.sin(inclinationRad);
+    const tiltedZ = dy * Math.sin(inclinationRad) + dz * Math.cos(inclinationRad);
+    return new THREE.Vector3(-4.9, contactY + tiltedY, tiltedZ);
+  }, [contactY, inclinationRad]);
+
   const approachCurve = useMemo(() => {
+    const midDy = contactY * 0.24 + 0.14;
+    const midDz = 0.16;
     const mid = new THREE.Vector3(
       (startPos.x + contactPos.x) * 0.5,
-      contactY * 1.24 + 0.14,
-      0.16
+      contactY + midDy * Math.cos(inclinationRad) - midDz * Math.sin(inclinationRad),
+      midDy * Math.sin(inclinationRad) + midDz * Math.cos(inclinationRad)
     );
     return new THREE.QuadraticBezierCurve3(startPos, mid, contactPos);
-  }, [startPos, contactPos, contactY]);
+  }, [startPos, contactPos, contactY, inclinationRad]);
 
   const trajectoryPoints = useMemo(
     () =>
@@ -329,21 +358,29 @@ function CollisionScene({
     }
     if (projectileCoreRef.current) {
       const projCoreRatio = THREE.MathUtils.clamp(
-        Math.cbrt(initialCoreFraction),
+        Math.cbrt(projectileCoreFraction),
         0.28,
-        0.92
+        0.95
       );
       projectileCoreRef.current.scale.setScalar(projCoreRatio);
       projectileCoreRef.current.rotation.y += dt * 0.3;
     }
 
-    // Gentle idle spin (keep cutaway window facing camera when toggled on)
-    if (cutaway) {
-      target.rotation.y = 0;
-      projectile.rotation.y = 0;
-    } else {
-      target.rotation.y += dt * 0.18;
-      projectile.rotation.y += dt * 0.28;
+    // Spin planet meshes around their tilted polar axis proportional to target_spin_crit
+    const targetSpinSpeed = 0.15 + (params.target_spin_crit ?? 0) * 2.5;
+    if (targetSpinRef.current) {
+      if (cutaway) {
+        targetSpinRef.current.rotation.y = 0;
+      } else {
+        targetSpinRef.current.rotation.y += dt * targetSpinSpeed;
+      }
+    }
+    if (projectileSpinRef.current) {
+      if (cutaway) {
+        projectileSpinRef.current.rotation.y = 0;
+      } else {
+        projectileSpinRef.current.rotation.y += dt * 0.28;
+      }
     }
 
     // Reset state when idle (not actively simulating)
@@ -488,20 +525,22 @@ function CollisionScene({
       // Both bodies continue onward along deflected trajectories with glowing debris trail
       const travel = postT * (1.35 + params.impact_velocity_kms * 0.025);
       const deflectY = Math.max(0.18, Math.sin(impactAngleRad) * 0.65);
+      const inclinedY = deflectY * Math.cos(inclinationRad);
+      const inclinedZ = deflectY * Math.sin(inclinationRad);
 
       projectile.visible = true;
       projectile.position.set(
         contactPos.x + travel * 1.55,
-        contactPos.y + travel * deflectY * 0.72,
-        -travel * 0.15
+        contactPos.y + travel * inclinedY * 0.72,
+        travel * (inclinedZ * 0.72 - 0.15)
       );
       projectile.scale.setScalar(rProjectile * 0.92);
 
       target.visible = true;
       target.position.set(
         travel * 0.35,
-        -travel * deflectY * 0.25,
-        travel * 0.08
+        -travel * inclinedY * 0.25,
+        -travel * inclinedZ * 0.25 + travel * 0.08
       );
       target.scale.setScalar(rTarget * 0.97);
 
@@ -605,137 +644,165 @@ function CollisionScene({
 
       {/* Target Planet */}
       <group ref={targetRef} position={[0, 0, 0]}>
-        {cutaway ? (
-          <>
-            {/* Silicate Mantle (3/4 cutaway shell opening front-left quadrant) */}
-            <mesh>
-              <sphereGeometry args={[1, 48, 48, Math.PI / 2, Math.PI * 1.5]} />
-              <meshStandardMaterial
-                ref={targetMatRef}
-                map={targetTextures.map}
-                emissiveMap={targetTextures.emissiveMap}
-                emissive="#FF6B2B"
-                emissiveIntensity={0.28}
-                roughness={0.72}
-                metalness={0.14}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            {/* Mantle Cross-Section Slice Caps */}
-            <mesh>
-              <circleGeometry args={[1, 48, Math.PI / 2, Math.PI]} />
-              <meshStandardMaterial
-                color="#8A3B1E"
-                emissive="#FF5E1A"
-                emissiveIntensity={0.34}
-                roughness={0.62}
-                metalness={0.16}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            <mesh rotation={[0, -Math.PI / 2, 0]}>
-              <circleGeometry args={[1, 48, -Math.PI / 2, Math.PI]} />
-              <meshStandardMaterial
-                color="#7A3218"
-                emissive="#FF5E1A"
-                emissiveIntensity={0.28}
-                roughness={0.62}
-                metalness={0.16}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            {/* Metallic Iron Core */}
-            <mesh ref={targetCoreRef}>
-              <sphereGeometry args={[1, 48, 48]} />
-              <meshStandardMaterial
-                color="#D8DEE9"
-                emissive="#F59E0B"
-                emissiveIntensity={0.32}
-                metalness={0.88}
-                roughness={0.22}
-              />
-            </mesh>
-          </>
-        ) : (
+        <group rotation={[0, 0, targetObliquityRad]}>
+          {/* Visual polar spin-axis indicator */}
           <mesh>
-            <sphereGeometry args={[1, 48, 48]} />
-            <meshStandardMaterial
-              ref={targetMatRef}
-              map={targetTextures.map}
-              emissiveMap={targetTextures.emissiveMap}
-              emissive="#FF6B2B"
-              emissiveIntensity={0.28}
-              roughness={0.72}
-              metalness={0.14}
-            />
+            <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
+            <meshBasicMaterial color="#38BDF8" transparent opacity={0.78} />
           </mesh>
-        )}
+          <mesh position={[0, 1.42, 0]}>
+            <coneGeometry args={[0.065, 0.16, 16]} />
+            <meshBasicMaterial color="#38BDF8" transparent opacity={0.9} />
+          </mesh>
+
+          <group ref={targetSpinRef}>
+            {cutaway ? (
+              <>
+                {/* Silicate Mantle (3/4 cutaway shell opening front-left quadrant) */}
+                <mesh>
+                  <sphereGeometry args={[1, 48, 48, Math.PI / 2, Math.PI * 1.5]} />
+                  <meshStandardMaterial
+                    ref={targetMatRef}
+                    map={targetTextures.map}
+                    emissiveMap={targetTextures.emissiveMap}
+                    emissive="#FF6B2B"
+                    emissiveIntensity={0.28}
+                    roughness={0.72}
+                    metalness={0.14}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                {/* Mantle Cross-Section Slice Caps */}
+                <mesh>
+                  <circleGeometry args={[1, 48, Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#8A3B1E"
+                    emissive="#FF5E1A"
+                    emissiveIntensity={0.34}
+                    roughness={0.62}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh rotation={[0, -Math.PI / 2, 0]}>
+                  <circleGeometry args={[1, 48, -Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#7A3218"
+                    emissive="#FF5E1A"
+                    emissiveIntensity={0.28}
+                    roughness={0.62}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                {/* Metallic Iron Core */}
+                <mesh ref={targetCoreRef}>
+                  <sphereGeometry args={[1, 48, 48]} />
+                  <meshStandardMaterial
+                    color="#D8DEE9"
+                    emissive="#F59E0B"
+                    emissiveIntensity={0.32}
+                    metalness={0.88}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </>
+            ) : (
+              <mesh>
+                <sphereGeometry args={[1, 48, 48]} />
+                <meshStandardMaterial
+                  ref={targetMatRef}
+                  map={targetTextures.map}
+                  emissiveMap={targetTextures.emissiveMap}
+                  emissive="#FF6B2B"
+                  emissiveIntensity={0.28}
+                  roughness={0.72}
+                  metalness={0.14}
+                />
+              </mesh>
+            )}
+          </group>
+        </group>
       </group>
 
       {/* Projectile Planet */}
       <group ref={projectileRef} position={startPos}>
-        {cutaway ? (
-          <>
-            <mesh>
-              <sphereGeometry args={[1, 40, 40, Math.PI / 2, Math.PI * 1.5]} />
-              <meshStandardMaterial
-                ref={projectileMatRef}
-                map={projectileTextures.map}
-                emissiveMap={projectileTextures.emissiveMap}
-                emissive="#FF9F0A"
-                emissiveIntensity={0.24}
-                roughness={0.68}
-                metalness={0.18}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            <mesh>
-              <circleGeometry args={[1, 40, Math.PI / 2, Math.PI]} />
-              <meshStandardMaterial
-                color="#9A4824"
-                emissive="#FF8800"
-                emissiveIntensity={0.3}
-                roughness={0.6}
-                metalness={0.16}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            <mesh rotation={[0, -Math.PI / 2, 0]}>
-              <circleGeometry args={[1, 40, -Math.PI / 2, Math.PI]} />
-              <meshStandardMaterial
-                color="#843C1D"
-                emissive="#FF8800"
-                emissiveIntensity={0.26}
-                roughness={0.6}
-                metalness={0.16}
-                side={THREE.DoubleSide}
-              />
-            </mesh>
-            <mesh ref={projectileCoreRef}>
-              <sphereGeometry args={[1, 36, 36]} />
-              <meshStandardMaterial
-                color="#E2E8F0"
-                emissive="#F59E0B"
-                emissiveIntensity={0.28}
-                metalness={0.88}
-                roughness={0.22}
-              />
-            </mesh>
-          </>
-        ) : (
+        <group rotation={[0, 0, projectileObliquityRad]}>
+          {/* Visual polar spin-axis indicator */}
           <mesh>
-            <sphereGeometry args={[1, 40, 40]} />
-            <meshStandardMaterial
-              ref={projectileMatRef}
-              map={projectileTextures.map}
-              emissiveMap={projectileTextures.emissiveMap}
-              emissive="#FF9F0A"
-              emissiveIntensity={0.24}
-              roughness={0.68}
-              metalness={0.18}
-            />
+            <cylinderGeometry args={[0.025, 0.025, 2.75, 16]} />
+            <meshBasicMaterial color="#FBBF24" transparent opacity={0.78} />
           </mesh>
-        )}
+          <mesh position={[0, 1.42, 0]}>
+            <coneGeometry args={[0.07, 0.18, 16]} />
+            <meshBasicMaterial color="#FBBF24" transparent opacity={0.9} />
+          </mesh>
+
+          <group ref={projectileSpinRef}>
+            {cutaway ? (
+              <>
+                <mesh>
+                  <sphereGeometry args={[1, 40, 40, Math.PI / 2, Math.PI * 1.5]} />
+                  <meshStandardMaterial
+                    ref={projectileMatRef}
+                    map={projectileTextures.map}
+                    emissiveMap={projectileTextures.emissiveMap}
+                    emissive="#FF9F0A"
+                    emissiveIntensity={0.24}
+                    roughness={0.68}
+                    metalness={0.18}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh>
+                  <circleGeometry args={[1, 40, Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#9A4824"
+                    emissive="#FF8800"
+                    emissiveIntensity={0.3}
+                    roughness={0.6}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh rotation={[0, -Math.PI / 2, 0]}>
+                  <circleGeometry args={[1, 40, -Math.PI / 2, Math.PI]} />
+                  <meshStandardMaterial
+                    color="#843C1D"
+                    emissive="#FF8800"
+                    emissiveIntensity={0.26}
+                    roughness={0.6}
+                    metalness={0.16}
+                    side={THREE.DoubleSide}
+                  />
+                </mesh>
+                <mesh ref={projectileCoreRef}>
+                  <sphereGeometry args={[1, 36, 36]} />
+                  <meshStandardMaterial
+                    color="#E2E8F0"
+                    emissive="#F59E0B"
+                    emissiveIntensity={0.28}
+                    metalness={0.88}
+                    roughness={0.22}
+                  />
+                </mesh>
+              </>
+            ) : (
+              <mesh>
+                <sphereGeometry args={[1, 40, 40]} />
+                <meshStandardMaterial
+                  ref={projectileMatRef}
+                  map={projectileTextures.map}
+                  emissiveMap={projectileTextures.emissiveMap}
+                  emissive="#FF9F0A"
+                  emissiveIntensity={0.24}
+                  roughness={0.68}
+                  metalness={0.18}
+                />
+              </mesh>
+            )}
+          </group>
+        </group>
       </group>
 
       {/* Shockwave flash */}

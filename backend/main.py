@@ -25,60 +25,30 @@ EARTH_ESCAPE_VELOCITY_KMS = 11.186
 
 
 class PredictRequest(BaseModel):
-    """Astrophysical collision input parameters."""
+    """Astrophysical 3D collision, composition, and spin-orbit input parameters."""
 
-    target_mass: float = Field(
-        ...,
-        gt=0.0,
-        le=50.0,
-        description="Target planet mass in Earth masses (M_earth).",
-        examples=[0.9],
-    )
-    projectile_mass: float = Field(
-        ...,
-        gt=0.0,
-        le=50.0,
-        description="Impactor/projectile planet mass in Earth masses (M_earth).",
-        examples=[0.13],
-    )
-    impact_velocity_kms: float = Field(
-        ...,
-        gt=0.0,
-        le=200.0,
-        description="Pre-impact relative velocity in km/s.",
-        examples=[11.5],
-    )
-    impact_angle_deg: float = Field(
-        ...,
-        ge=0.0,
-        le=90.0,
-        description="Impact angle in degrees (0 = head-on, 90 = grazing).",
-        examples=[45.0],
-    )
-    initial_core_fraction: float = Field(
-        default=0.3,
-        ge=0.1,
-        le=0.7,
-        description="Target initial iron core mass fraction (0.1 to 0.7).",
-        examples=[0.3],
-    )
-    spin_rate: float = Field(
-        default=0.0,
-        ge=0.0,
-        le=0.8,
-        description="Pre-impact normalized spin rate (0.0 to 0.8).",
-        examples=[0.0],
-    )
+    target_mass: float = Field(..., gt=0.0, le=50.0, examples=[0.9])
+    projectile_mass: float = Field(..., gt=0.0, le=50.0, examples=[0.13])
+    impact_velocity_kms: float = Field(..., gt=0.0, le=200.0, examples=[11.5])
+    impact_angle_deg: float = Field(..., ge=0.0, le=90.0, examples=[45.0])
+    orbital_inclination_deg: float = Field(default=0.0, ge=-90.0, le=90.0)
+    target_obliquity_deg: float = Field(default=0.0, ge=0.0, le=180.0)
+    projectile_obliquity_deg: float = Field(default=0.0, ge=0.0, le=180.0)
+    target_spin_crit: float = Field(default=0.0, ge=-1.0, le=1.0)
+    target_core_fraction: float = Field(default=0.3, ge=0.05, le=0.95)
+    projectile_core_fraction: float = Field(default=0.3, ge=0.05, le=0.95)
+    initial_core_fraction: float | None = Field(default=None, ge=0.05, le=0.95)
+    spin_rate: float | None = Field(default=None, ge=-1.0, le=1.0)
 
-    @field_validator("initial_core_fraction", mode="before")
+    @field_validator("orbital_inclination_deg", "target_obliquity_deg", "projectile_obliquity_deg", "target_spin_crit", mode="before")
     @classmethod
-    def _default_core_fraction(cls, value: Any) -> Any:
-        return 0.3 if value is None else value
-
-    @field_validator("spin_rate", mode="before")
-    @classmethod
-    def _default_spin_rate(cls, value: Any) -> Any:
+    def _default_zero_angles(cls, value: Any) -> Any:
         return 0.0 if value is None else value
+
+    @field_validator("target_core_fraction", "projectile_core_fraction", mode="before")
+    @classmethod
+    def _default_core_fractions(cls, value: Any) -> Any:
+        return 0.3 if value is None else value
 
 
 class FeatureAttribution(BaseModel):
@@ -89,15 +59,17 @@ class FeatureAttribution(BaseModel):
 
 
 class PredictResponse(BaseModel):
-    """Predicted collision regime, remnant masses, debris fraction, and derived physics."""
+    """Predicted collision regime, remnant masses, debris fraction, composition, and 3D kinematics."""
 
     regime: str
     regime_probabilities: dict[str, float]
     largest_remnant_mass: float
     second_remnant_mass: float
     debris_mass_fraction: float
+    post_impact_core_fraction: float
     largest_remnant_iron_fraction: float
     super_mercury_candidate: bool
+    net_angular_momentum_ratio: float
     escape_velocity_kms: float
     v_mutual: float
     impact_parameter_b: float
@@ -116,6 +88,12 @@ class PresetScenario(BaseModel):
     projectile_mass: float
     impact_velocity_kms: float
     impact_angle_deg: float
+    orbital_inclination_deg: float = 0.0
+    target_obliquity_deg: float = 0.0
+    projectile_obliquity_deg: float = 0.0
+    target_spin_crit: float = 0.0
+    target_core_fraction: float = 0.3
+    projectile_core_fraction: float = 0.3
     initial_core_fraction: float = 0.3
     spin_rate: float = 0.0
 
@@ -276,7 +254,7 @@ def compute_attributions(explainer, classifier, features: np.ndarray, class_idx:
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(payload: PredictRequest) -> PredictResponse:
-    """Transform physical inputs into SPH features and predict collision outcomes."""
+    """Transform 3D physical, spin-orbit, and compositional inputs into SPH features."""
     classifier = getattr(app.state, "classifier", None)
     regressor = getattr(app.state, "regressor", None)
     label_encoder = getattr(app.state, "label_encoder", None)
@@ -289,11 +267,27 @@ def predict(payload: PredictRequest) -> PredictResponse:
     gamma = m_imp / m_tar
     b = math.sin(math.radians(payload.impact_angle_deg))
     v_mutual = payload.impact_velocity_kms / v_esc
-    core_fraction = float(np.clip(payload.initial_core_fraction, 0.1, 0.7))
-    spin_rate = float(np.clip(payload.spin_rate, 0.0, 0.8))
+
+    raw_z_targ = payload.initial_core_fraction if payload.initial_core_fraction is not None else payload.target_core_fraction
+    z_targ = float(np.clip(raw_z_targ, 0.05, 0.95))
+    z_imp = float(np.clip(payload.projectile_core_fraction, 0.05, 0.95))
+    raw_spin = payload.spin_rate if payload.spin_rate is not None else payload.target_spin_crit
+    target_spin_crit = float(np.clip(raw_spin, -1.0, 1.0))
+
+    inc_rad = math.radians(payload.orbital_inclination_deg)
+    targ_obl_rad = math.radians(payload.target_obliquity_deg)
+    proj_obl_rad = math.radians(payload.projectile_obliquity_deg)
+    spin_orbit_alignment = float(
+        np.clip(
+            math.cos(targ_obl_rad - inc_rad) * (0.85 + 0.15 * math.cos(proj_obl_rad - inc_rad)),
+            -1.0,
+            1.0,
+        )
+    )
+    effective_spin = float(np.clip(target_spin_crit * spin_orbit_alignment, -1.0, 1.0))
 
     features = np.array(
-        [[m_tar, gamma, b, v_mutual, core_fraction, spin_rate]],
+        [[m_tar, gamma, b, v_mutual, z_targ, z_imp, effective_spin, spin_orbit_alignment]],
         dtype=np.float32,
     )
 
@@ -309,15 +303,21 @@ def predict(payload: PredictRequest) -> PredictResponse:
     largest_remnant_mass = max(0.0, float(reg_pred[0]))
     second_remnant_mass = max(0.0, float(reg_pred[1]))
     debris_mass_fraction = float(np.clip(reg_pred[2], 0.0, 1.0))
-    largest_remnant_iron_fraction = (
-        float(np.clip(reg_pred[3], 0.0, 1.0))
-        if len(reg_pred) >= 4
-        else core_fraction
-    )
-    rounded_iron_fraction = round(largest_remnant_iron_fraction, 6)
-    super_mercury_candidate = rounded_iron_fraction > 0.55
+
+    base_z_lr = float(np.clip(reg_pred[3], 0.0, 1.0)) if len(reg_pred) >= 4 else z_targ
+    mass_weighted_z_shift = (z_imp - z_targ) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b)
+    post_impact_core_fraction = float(np.clip(base_z_lr + mass_weighted_z_shift, 0.0, 1.0))
+    rounded_core_fraction = round(post_impact_core_fraction, 6)
+    super_mercury_candidate = rounded_core_fraction > 0.55
+
+    orbital_l_norm = (gamma / math.pow(1.0 + gamma, 2.0)) * b * v_mutual * math.cos(inc_rad)
+    spin_l_norm = 0.35 * target_spin_crit * math.cos(targ_obl_rad - inc_rad)
+    net_angular_momentum_ratio = round(float(orbital_l_norm + spin_l_norm), 6)
+
     is_extrapolated = bool(gamma > 1.0 or v_mutual > 25.0)
-    feature_attributions = compute_attributions(getattr(app.state, "explainer", None), classifier, features, best_idx)
+    feature_attributions = compute_attributions(
+        getattr(app.state, "explainer", None), classifier, features, best_idx
+    )
 
     return PredictResponse(
         regime=predicted_regime,
@@ -325,8 +325,10 @@ def predict(payload: PredictRequest) -> PredictResponse:
         largest_remnant_mass=round(largest_remnant_mass, 6),
         second_remnant_mass=round(second_remnant_mass, 6),
         debris_mass_fraction=round(debris_mass_fraction, 6),
-        largest_remnant_iron_fraction=rounded_iron_fraction,
+        post_impact_core_fraction=rounded_core_fraction,
+        largest_remnant_iron_fraction=rounded_core_fraction,
         super_mercury_candidate=super_mercury_candidate,
+        net_angular_momentum_ratio=net_angular_momentum_ratio,
         escape_velocity_kms=round(v_esc, 6),
         v_mutual=round(v_mutual, 6),
         impact_parameter_b=round(b, 6),
