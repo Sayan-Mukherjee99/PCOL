@@ -1,4 +1,5 @@
 import type {
+  ExoplanetsResponse,
   HealthResponse,
   PredictRequest,
   PredictResponse,
@@ -43,4 +44,11 @@ export function predictCollision(
     body: JSON.stringify(payload),
     signal,
   });
+}
+
+export function fetchExoplanets(search?: string, signal?: AbortSignal): Promise<ExoplanetsResponse> {
+  const params = new URLSearchParams();
+  if (search && search.trim()) params.set("search", search.trim());
+  const qs = params.toString();
+  return requestJson<ExoplanetsResponse>(`/exoplanets${qs ? `?${qs}` : ""}`, { signal });
 }

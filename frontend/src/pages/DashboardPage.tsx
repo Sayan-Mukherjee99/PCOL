@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   Download,
   GitMerge,
+  Globe,
   Loader2,
   Play,
   RotateCcw,
   SlidersHorizontal,
 } from "lucide-react";
+import { ExoplanetModal } from "../components/ExoplanetModal";
 import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
 import { ParameterAttributionCard } from "../components/lab/ParameterAttributionCard";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
@@ -17,7 +19,7 @@ import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
 import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
 import { getPresetShortLabel } from "../lib/presets";
-import type { PredictRequest, PredictResponse } from "../types/api";
+import type { ExoplanetRecord, PredictRequest, PredictResponse } from "../types/api";
 
 interface SimulationRunEntry {
   id: string;
@@ -41,6 +43,8 @@ const REGIME_PILL_STYLES: Record<string, string> = {
 
 export function DashboardPage() {
   const [history, setHistory] = useState<SimulationRunEntry[]>([]);
+  const [exoplanetModalOpen, setExoplanetModalOpen] = useState<boolean>(false);
+  const [importedExoplanet, setImportedExoplanet] = useState<ExoplanetRecord | null>(null);
 
   const handlePredictSuccess = useCallback(
     (
@@ -217,7 +221,10 @@ export function DashboardPage() {
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => selectPreset(preset)}
+                    onClick={() => {
+                      setImportedExoplanet(null);
+                      selectPreset(preset);
+                    }}
                     className={`min-w-0 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors border ${
                       active
                         ? "bg-white text-[#1D1D1F] border-black/[0.08] shadow-sm"
@@ -230,6 +237,33 @@ export function DashboardPage() {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setExoplanetModalOpen(true)}
+              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#0071E3] shadow-sm transition-colors"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Import NASA Exoplanet</span>
+            </button>
+
+            {importedExoplanet && (
+              <div className="rounded-xl bg-white border border-[#0071E3]/25 px-3 py-2 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-[#1D1D1F] truncate">
+                    {importedExoplanet.pl_name}
+                  </span>
+                  <span className="tabular-nums font-semibold text-[#0071E3]">
+                    {importedExoplanet.pl_bmasse.toFixed(2)} M⊕
+                  </span>
+                </div>
+                <p className="text-[#6E6E73] truncate">
+                  Host: {importedExoplanet.hostname}
+                  {importedExoplanet.pl_rade !== null ? ` · ${importedExoplanet.pl_rade.toFixed(2)} R⊕` : ""}
+                  {importedExoplanet.sy_dist !== null ? ` · ${importedExoplanet.sy_dist.toFixed(1)} pc` : ""}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Parameter Sliders */}
@@ -597,6 +631,18 @@ export function DashboardPage() {
           </div>
         </section>
       </main>
+      <ExoplanetModal
+        open={exoplanetModalOpen}
+        onClose={() => setExoplanetModalOpen(false)}
+        onSelectPlanet={(planet) => {
+          setImportedExoplanet(planet);
+          const clampedMass = Number(Math.min(10.0, Math.max(0.1, planet.pl_bmasse)).toFixed(2));
+          updateParam("target_mass", clampedMass);
+          if (planet.is_super_mercury_candidate) {
+            updateParam("initial_core_fraction", 0.55);
+          }
+        }}
+      />
     </div>
   );
 }
