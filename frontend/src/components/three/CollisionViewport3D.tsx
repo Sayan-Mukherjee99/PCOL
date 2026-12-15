@@ -1115,7 +1115,7 @@ function CollisionScene(props: SceneProps) {
       </group>
 
       {/* Target Planet */}
-      <group ref={targetRef} position={targetStartPos}>
+      <group ref={targetRef}>
         <group rotation={[0, 0, targetObliquityRad]}>
           <mesh>
             <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
@@ -1216,7 +1216,7 @@ function CollisionScene(props: SceneProps) {
       </group>
 
       {/* Projectile Planet */}
-      <group ref={projectileRef} position={startPos}>
+      <group ref={projectileRef}>
         <group rotation={[0, 0, projectileObliquityRad]}>
           <mesh>
             <cylinderGeometry args={[0.026, 0.026, 2.75, 16]} />
