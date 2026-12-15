@@ -1,7 +1,9 @@
-import { lazy, Suspense, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Activity,
+  ArrowRight,
   CheckCircle2,
   Compass,
   Globe2,
@@ -176,6 +178,17 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
 
   const [bodyModalOpen, setBodyModalOpen] = useState(false);
   const [inverseOpen, setInverseOpen] = useState(false);
+  const [outcomeRevealed, setOutcomeRevealed] = useState(false);
+
+  useEffect(() => {
+    if (simRunId === 0 || simPhase === "approaching") {
+      setOutcomeRevealed(false);
+    }
+  }, [simRunId, simPhase]);
+
+  const handleOutcomeStageReached = useCallback(() => {
+    setOutcomeRevealed(true);
+  }, []);
 
   const handleSelectExoplanet = (planet: ExoplanetRecord) => {
     const clampedTarget = Math.min(10.0, Math.max(0.001, planet.pl_bmasse));
@@ -236,6 +249,35 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
   const accuracyPct = health?.validation_metrics?.validation_accuracy
     ? (health.validation_metrics.validation_accuracy * 100).toFixed(1)
     : null;
+
+  const isBackendConnected = Boolean(!error && (health || prediction));
+  const topConfidencePct = prediction
+    ? (prediction.regime_probabilities?.[prediction.regime] ?? 0) * 100
+    : 0;
+  const mlMassRatioPct =
+    totalInputMass > 0 && prediction
+      ? (prediction.largest_remnant_mass / totalInputMass) * 100
+      : 0;
+  const remCiHalfBandMass = prediction
+    ? Math.max(
+        Math.abs(prediction.remnant_mass_ci_high - prediction.largest_remnant_mass),
+        Math.abs(prediction.largest_remnant_mass - prediction.remnant_mass_ci_low)
+      )
+    : 0;
+  const remCiHalfBandPct =
+    totalInputMass > 0 ? (remCiHalfBandMass / totalInputMass) * 100 : 0;
+  const corePostFrac =
+    prediction?.post_impact_core_fraction ??
+    prediction?.largest_remnant_iron_fraction ??
+    0;
+  const analyticalDelta = prediction
+    ? prediction.largest_remnant_mass - prediction.analytical_remnant_mass
+    : 0;
+  const topShapDrivers = prediction?.feature_attributions?.slice(0, 3) ?? [];
+  const maxShapAbs = Math.max(
+    1,
+    ...topShapDrivers.map((d) => Math.abs(d.contribution_pct))
+  );
 
   return (
     <div className="space-y-6">
@@ -433,12 +475,33 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 simRunId={simRunId}
                 simPhase={simPhase}
                 onPhaseChange={setSimPhase}
+                onOutcomeStageReached={handleOutcomeStageReached}
               />
             </Suspense>
           </div>
 
           <div className="shrink-0 bg-[#F5F5F7] rounded-2xl px-4 py-3 border border-black/[0.06] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-[12px] text-[#6E6E73]">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#6E6E73]">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
+                  isBackendConnected
+                    ? "bg-white text-[#1D1D1F] border-black/[0.06]"
+                    : "bg-[#FF3B30]/10 text-[#C41E16] border-[#FF3B30]/20"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isBackendConnected
+                      ? "bg-[#34C759] animate-pulse"
+                      : "bg-[#FF3B30]"
+                  }`}
+                />
+                <span>
+                  {isBackendConnected
+                    ? "ML Engine Connected · XGBoost + SHAP"
+                    : "ML Engine Offline"}
+                </span>
+              </span>
               <span className="font-medium text-[#1D1D1F]">
                 {prediction?.regime ?? "Ready"}
               </span>
@@ -482,6 +545,173 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           </div>
         </div>
       </div>
+
+      {/* 3.5 Prominent Live ML & SHAP Outcome Summary Card */}
+      {prediction && (
+        <motion.section
+          aria-label="XGBoost and SHAP prediction outcome"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{
+            opacity: 1,
+            y: 0,
+            scale: outcomeRevealed ? [1, 1.006, 1] : 1,
+          }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+          className={`rounded-3xl p-5 sm:p-6 border transition-shadow ${
+            outcomeRevealed
+              ? "bg-white border-[#0071E3]/35 shadow-[0_10px_30px_rgba(0,113,227,0.08)]"
+              : "bg-[#F5F5F7] border-black/[0.06]"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-black/[0.06]">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3]/10 text-[#0071E3] px-2.5 py-1 text-[11px] font-semibold">
+                <Sparkles className="h-3 w-3" />
+                <span>
+                  {outcomeRevealed
+                    ? "Post-Impact ML Outcome"
+                    : "Live XGBoost + SHAP Prediction"}
+                </span>
+              </span>
+              <h3
+                className={`text-[18px] sm:text-[20px] font-semibold tracking-[-0.02em] ${
+                  REGIME_TEXT_COLOR[prediction.regime] ?? "text-[#1D1D1F]"
+                }`}
+              >
+                {prediction.regime}
+              </h3>
+              <span className="rounded-full bg-white px-2.5 py-0.5 font-mono tabular-nums text-[12px] font-semibold text-[#1D1D1F] border border-black/[0.08]">
+                {topConfidencePct.toFixed(1)}% confidence
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  document
+                    .getElementById("phase-physics")
+                    ?.scrollIntoView({ behavior: "smooth" })
+                }
+                className="inline-flex items-center gap-1 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-3 py-1.5 text-[12px] font-medium text-[#1D1D1F] transition-colors"
+              >
+                <span>Phase Physics Map</span>
+              </button>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center gap-1 rounded-full bg-[#0071E3] hover:bg-[#0077ED] px-3.5 py-1.5 text-[12px] font-medium text-white shadow-sm transition-colors"
+              >
+                <span>View Full SHAP &amp; Phase Analysis</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {/* Remnant Mass + 80% CI + M_earth */}
+            <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.05] p-3.5">
+              <p className="text-[11px] font-medium text-[#6E6E73]">
+                Largest Remnant (M_lr / M_tot)
+              </p>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="font-mono tabular-nums text-[20px] font-semibold text-[#1D1D1F]">
+                  {mlMassRatioPct.toFixed(1)}%
+                </span>
+                <span className="font-mono tabular-nums text-[12px] font-medium text-[#6E6E73]">
+                  ± {remCiHalfBandPct.toFixed(1)}%
+                </span>
+              </div>
+              <p className="mt-1 font-mono tabular-nums text-[11px] text-[#6E6E73]">
+                {largestMass < 0.01
+                  ? largestMass.toFixed(4)
+                  : largestMass.toFixed(3)}{" "}
+                M⊕ · 80% CI [{prediction.remnant_mass_ci_low.toFixed(2)}–
+                {prediction.remnant_mass_ci_high.toFixed(2)}]
+              </p>
+            </div>
+
+            {/* Core Fraction + Debris Disk */}
+            <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.05] p-3.5">
+              <p className="text-[11px] font-medium text-[#6E6E73]">
+                Core Fraction (Z_lr) &amp; Disk Mass
+              </p>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono tabular-nums text-[20px] font-semibold text-[#1D1D1F]">
+                  {(corePostFrac * 100).toFixed(1)}%
+                </span>
+                {prediction.super_mercury_candidate && (
+                  <span className="rounded-full bg-[#FF9F0A]/15 text-[#A85A00] px-2 py-0.5 text-[10px] font-semibold">
+                    Super-Mercury
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 font-mono tabular-nums text-[11px] text-[#6E6E73]">
+                Disk M_disk/M_tot: {(prediction.debris_disk_mass_ratio * 100).toFixed(2)}% (
+                {prediction.debris_disk_mass.toFixed(3)} M⊕)
+              </p>
+            </div>
+
+            {/* Volatile Retention + ML vs L&S Delta */}
+            <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.05] p-3.5">
+              <p className="text-[11px] font-medium text-[#6E6E73]">
+                Volatiles Retained &amp; L&amp;S Delta
+              </p>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span className="font-mono tabular-nums text-[20px] font-semibold text-[#1D1D1F]">
+                  {(prediction.volatile_retention_fraction * 100).toFixed(0)}%
+                </span>
+                <span className="text-[11px] text-[#6E6E73]">H₂O / atm</span>
+              </div>
+              <p className="mt-1 font-mono tabular-nums text-[11px] text-[#6E6E73]">
+                ML vs L&amp;S (2012): {analyticalDelta >= 0 ? "+" : ""}
+                {analyticalDelta.toFixed(3)} M⊕
+              </p>
+            </div>
+
+            {/* Top 3 SHAP Feature Drivers */}
+            <div className="rounded-2xl bg-[#F5F5F7] border border-black/[0.05] p-3.5">
+              <p className="text-[11px] font-medium text-[#6E6E73] mb-1.5">
+                Top 3 SHAP Feature Drivers
+              </p>
+              <div className="space-y-1.5">
+                {topShapDrivers.map((driver) => {
+                  const positive = driver.contribution_pct >= 0;
+                  const widthPct = Math.min(
+                    100,
+                    (Math.abs(driver.contribution_pct) / maxShapAbs) * 100
+                  );
+                  return (
+                    <div key={driver.feature} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="truncate font-medium text-[#1D1D1F] max-w-[140px]">
+                          {positive ? "+" : ""}
+                          {driver.label}
+                        </span>
+                        <span
+                          className={`font-mono tabular-nums font-semibold ${
+                            positive ? "text-[#0071E3]" : "text-[#B25000]"
+                          }`}
+                        >
+                          {positive ? "+" : ""}
+                          {driver.contribution_pct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-[#E5E5EA] overflow-hidden">
+                        <div
+                          style={{ width: `${widthPct}%` }}
+                          className={`h-full rounded-full ${
+                            positive ? "bg-[#0071E3]" : "bg-[#FF9F0A]"
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </motion.section>
+      )}
 
       {/* 4. Bottom Bento Telemetry Row */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">

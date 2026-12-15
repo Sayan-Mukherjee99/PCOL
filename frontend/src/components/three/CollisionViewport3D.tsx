@@ -28,7 +28,15 @@ interface CollisionViewport3DProps {
   simRunId: number;
   simPhase: SimulationPhase;
   onPhaseChange: (phase: SimulationPhase) => void;
+  onOutcomeStageReached?: () => void;
 }
+
+const DEFAULT_CAMERA_POS: [number, number, number] = [-2.15, 2.15, 9.6];
+const DEFAULT_CAMERA_TARGET: [number, number, number] = [-2.15, 0.35, 0];
+const CANVAS_BG_ARGS: [string] = ["#0B0D14"];
+const HEMI_LIGHT_ARGS: [string, string, number] = ["#93C5FD", "#1F2937", 0.45];
+const FALLBACK_DIR_X = new THREE.Vector3(1, 0, 0);
+const HIT_RUN_FALLBACK_DIR = new THREE.Vector3(1, 0.25, 0);
 
 type CameraPresetId = "free" | "top" | "edge" | "closeup";
 
@@ -302,26 +310,30 @@ interface SceneProps extends CollisionViewport3DProps {
   playbackRefs: PlaybackControlRefs;
 }
 
-function CollisionScene({
-  params,
-  prediction,
-  simRunId,
-  replayNonce,
-  cutaway,
-  showPlaneGrid,
-  cameraPreset,
-  cameraRequestNonce,
-  onCameraUserDrag,
-  onPhaseChange,
-  playbackRefs,
-}: SceneProps) {
+function CollisionScene(props: SceneProps) {
+  const {
+    params,
+    prediction,
+    simRunId,
+    replayNonce,
+    cutaway,
+    showPlaneGrid,
+    cameraPreset,
+    cameraRequestNonce,
+    onCameraUserDrag,
+    onPhaseChange,
+    playbackRefs,
+  } = props;
   const { camera, size } = useThree();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const hasFramedRef = useRef(false);
 
-  // Store callback in ref so React render churn never triggers scene resets
+  // Store callbacks in refs so React render churn never triggers scene resets
   const onPhaseChangeRef = useRef(onPhaseChange);
   onPhaseChangeRef.current = onPhaseChange;
+  const onOutcomeStageReachedRef = useRef(props.onOutcomeStageReached);
+  onOutcomeStageReachedRef.current = props.onOutcomeStageReached;
+  const outcomeFiredRef = useRef(false);
 
   const cameraGoalRef = useRef<{
     active: boolean;
@@ -502,14 +514,14 @@ function CollisionScene({
 
   const hitRunExitDir = useMemo(() => {
     const tangent = new THREE.Vector3().subVectors(contactPos, startPos);
-    safeNormalize(tangent, new THREE.Vector3(1, 0, 0));
+    safeNormalize(tangent, FALLBACK_DIR_X);
     const deflectY = Math.max(0.2, Math.sin(impactAngleRad) * 0.72);
     const dir = new THREE.Vector3(
       Math.max(0.45, tangent.x),
       tangent.y * 0.5 + deflectY * Math.cos(inclinationRad),
       deflectY * Math.sin(inclinationRad) - 0.12
     );
-    return safeNormalize(dir, new THREE.Vector3(1, 0.25, 0));
+    return safeNormalize(dir, HIT_RUN_FALLBACK_DIR);
   }, [contactPos, startPos, impactAngleRad, inclinationRad]);
 
   const trajectoryPoints = useMemo(
@@ -580,6 +592,8 @@ function CollisionScene({
       phaseRef,
       scrubberRef,
     } = playbackRefs;
+
+    outcomeFiredRef.current = false;
 
     if (simRunId > 0 || replayNonce > 0) {
       isPlayingRef.current = true;
@@ -669,6 +683,10 @@ function CollisionScene({
       if (phaseRef.current !== desiredPhase) {
         phaseRef.current = desiredPhase;
         onPhaseChangeRef.current(desiredPhase);
+      }
+      if (progress >= STAGE_FLASH_END && !outcomeFiredRef.current) {
+        outcomeFiredRef.current = true;
+        onOutcomeStageReachedRef.current?.();
       }
     }
 
@@ -810,9 +828,22 @@ function CollisionScene({
     // STAGE 3: Outcome Trajectory (55% -> 100%, initiated cleanly at contact)
     if (regime === "Perfect Merger" || regime === "Partial Accretion") {
       const coalesceProgress = Math.min(1, flashNorm * 0.8 + postNorm * 0.35);
-      const mergedRadius = Math.cbrt(
-        Math.pow(rTarget, 3) +
-          Math.pow(rProjectile, 3) * (regime === "Perfect Merger" ? 1.0 : 0.72)
+      const totalMass = Math.max(1e-6, params.target_mass + params.projectile_mass);
+      const mlMassRatio =
+        prediction && Number.isFinite(prediction.largest_remnant_mass)
+          ? THREE.MathUtils.clamp(
+              prediction.largest_remnant_mass / totalMass,
+              0.08,
+              1.0
+            )
+          : regime === "Perfect Merger"
+            ? 0.96
+            : 0.78;
+      const mergedRadius = THREE.MathUtils.clamp(
+        Math.cbrt(Math.pow(rTarget, 3) + Math.pow(rProjectile, 3)) *
+          Math.cbrt(mlMassRatio),
+        0.22,
+        1.35
       );
 
       target.position.set(
@@ -1000,7 +1031,7 @@ function CollisionScene({
 
   return (
     <>
-      <color attach="background" args={["#0B0D14"]} />
+      <color attach="background" args={CANVAS_BG_ARGS} />
       <Stars
         radius={48}
         depth={28}
@@ -1012,7 +1043,7 @@ function CollisionScene({
       />
 
       <ambientLight intensity={0.38} />
-      <hemisphereLight args={["#93C5FD", "#1F2937", 0.45]} />
+      <hemisphereLight args={HEMI_LIGHT_ARGS} />
       <directionalLight position={[7, 8, 6]} intensity={2.6} color="#FFF6EC" />
       <directionalLight position={[-7, -3, -5]} intensity={1.15} color="#38BDF8" />
       <pointLight position={[0, 0.5, 2.5]} intensity={0.7} color="#FF7A2F" />
@@ -1323,7 +1354,7 @@ function CollisionScene({
 
       <OrbitControls
         ref={controlsRef}
-        target={[-2.15, 0.35, 0]}
+        target={DEFAULT_CAMERA_TARGET}
         enableDamping
         dampingFactor={0.06}
         minDistance={2.8}
@@ -1385,12 +1416,6 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
     isPausedRef.current = false;
     if (props.simRunId === 0) {
       setReplayNonce(0);
-      progressRef.current = 0;
-      isPlayingRef.current = false;
-      phaseRef.current = "idle";
-      if (scrubberRef.current) {
-        scrubberRef.current.value = "0";
-      }
     }
   }, [props.simRunId]);
 
@@ -1443,7 +1468,7 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
       <ViewportErrorBoundary>
         <Canvas
           dpr={[1, 2]}
-          camera={{ position: [-2.15, 2.15, 9.6], fov: 46 }}
+          camera={{ position: DEFAULT_CAMERA_POS, fov: 46 }}
           gl={{ antialias: true }}
         >
           <CollisionScene

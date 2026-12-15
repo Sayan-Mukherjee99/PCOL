@@ -337,10 +337,12 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
       ? presetToRequest(matchedPreset)
       : paramsRef.current;
 
-    if (matchedPreset && animFrameRef.current !== null) {
+    if (animFrameRef.current !== null) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
-      setParams(activeInput);
+      if (matchedPreset) {
+        setParams(activeInput);
+      }
     }
 
     void runPrediction(
