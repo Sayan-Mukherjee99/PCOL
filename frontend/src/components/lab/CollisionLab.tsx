@@ -69,21 +69,66 @@ export function SliderRow({
   decimals,
   onChange,
 }: SliderRowProps) {
-  const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const span = Math.max(1e-9, max - min);
+  const pct = Math.min(100, Math.max(0, ((value - min) / span) * 100));
+
+  const commitDraft = () => {
+    setEditing(false);
+    const parsed = parseFloat(draft);
+    if (!Number.isNaN(parsed)) {
+      const clamped = Math.min(max, Math.max(min, parsed));
+      onChange(Number(clamped.toFixed(decimals)));
+    }
+  };
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between">
+    <div className="group space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={id}
           className="text-[13px] font-medium tracking-[-0.01em] text-[#1D1D1F]"
         >
           {label}
         </label>
-        <span className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
-          {value.toFixed(decimals)}{" "}
-          <span className="text-[12px] font-normal text-[#6E6E73]">{unit}</span>
-        </span>
+
+        {editing ? (
+          <div className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 border border-[#0071E3] shadow-sm ring-2 ring-[#0071E3]/15">
+            <input
+              type="number"
+              autoFocus
+              min={min}
+              max={max}
+              step={step}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitDraft();
+                if (e.key === "Escape") setEditing(false);
+              }}
+              aria-label={`Edit ${label} value`}
+              className="w-16 bg-transparent text-right font-mono tabular-nums text-[12px] font-semibold text-[#1D1D1F] focus:outline-none"
+            />
+            <span className="text-[11px] font-normal text-[#6E6E73]">{unit}</span>
+          </div>
+        ) : (
+          <button
+            type="button"
+            title="Click to enter exact value"
+            onClick={() => {
+              setDraft(value.toFixed(decimals));
+              setEditing(true);
+            }}
+            className="inline-flex items-baseline gap-1 rounded-lg px-1.5 py-0.5 -mr-1.5 font-mono tabular-nums text-[13px] font-semibold text-[#1D1D1F] hover:bg-white hover:shadow-sm border border-transparent hover:border-black/[0.06] transition-all cursor-text"
+          >
+            <span>{value.toFixed(decimals)}</span>
+            <span className="font-sans text-[11px] font-normal text-[#6E6E73]">
+              {unit}
+            </span>
+          </button>
+        )}
       </div>
 
       <input
@@ -98,7 +143,7 @@ export function SliderRow({
         className="apple-slider"
       />
 
-      <div className="flex justify-between text-[11px] tabular-nums text-[#6E6E73]">
+      <div className="flex justify-between font-mono text-[10px] tabular-nums text-[#6E6E73]/85">
         <span>
           {min} {unit}
         </span>
@@ -213,7 +258,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
         <div
           role="tablist"
           aria-label="Astrophysical collision presets"
-          className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 bg-[#F5F5F7] p-1 rounded-2xl sm:rounded-full border border-black/[0.06]"
+          className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 bg-[#F5F5F7] p-1.5 rounded-2xl sm:rounded-full border border-black/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.03)]"
         >
           {presets.length > 0 ? (
             presets.map((preset) => {
@@ -227,7 +272,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   aria-selected={isActive}
                   title={preset.name}
                   onClick={() => selectPreset(preset)}
-                  className={`relative whitespace-nowrap rounded-full px-3 sm:px-4 py-1.5 text-[12px] sm:text-[13px] font-medium transition-colors ${
+                  className={`relative whitespace-nowrap rounded-full px-3.5 sm:px-4 py-1.5 text-[12px] sm:text-[13px] font-medium transition-colors ${
                     isActive
                       ? "text-[#1D1D1F]"
                       : "text-[#6E6E73] hover:text-[#1D1D1F]"
@@ -236,8 +281,8 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   {isActive && (
                     <motion.span
                       layoutId="collisionLabPresetPill"
-                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-white shadow-sm border border-black/[0.04]"
+                      transition={{ type: "spring", stiffness: 450, damping: 34 }}
+                      className="absolute inset-0 rounded-full bg-white shadow-sm ring-1 ring-black/[0.05]"
                     />
                   )}
                   <span className="relative z-10">{shortLabel}</span>
@@ -251,11 +296,20 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           )}
         </div>
 
-        <p className="min-h-[20px] text-center text-[13px] text-[#6E6E73]">
-          {activePreset
-            ? activePreset.description
-            : "Custom parameter configuration — click Simulate Impact to compute outcome."}
-        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 text-center">
+          <p className="text-[13px] text-[#6E6E73]">
+            {activePreset
+              ? activePreset.description
+              : "Custom parameter configuration — click Start Simulation to compute outcome."}
+          </p>
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-[#1D1D1F]">
+            <span>
+              γ = {(params.projectile_mass / Math.max(1e-6, params.target_mass)).toFixed(2)}
+            </span>
+            <span className="text-[#D2D2D7]">|</span>
+            <span>θ = {params.impact_angle_deg.toFixed(0)}°</span>
+          </div>
+        </div>
       </div>
 
       {/* Main Bento Grid: Left Controls (4 cols) + Sticky Right 3D Viewport & Controls (8 cols) */}
@@ -336,25 +390,30 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 {error}
               </p>
             )}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setBodyModalOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-3 h-10 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-colors"
-              >
-                <Globe2 className="h-3.5 w-3.5 text-[#0071E3] shrink-0" />
-                <span>Import Body</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setInverseOpen(true)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-3 h-10 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-colors"
-              >
-                <Compass className="h-3.5 w-3.5 text-[#5856D6] shrink-0" />
-                <span>Inverse Solver</span>
-              </button>
+            <div className="rounded-2xl bg-white/75 border border-black/[0.06] p-2 space-y-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBodyModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#F5F5F7] border border-black/[0.08] px-3 h-9 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow"
+                >
+                  <Globe2 className="h-3.5 w-3.5 text-[#0071E3] shrink-0" />
+                  <span>Import Body</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInverseOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#F5F5F7] border border-black/[0.08] px-3 h-9 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-all duration-150 hover:-translate-y-0.5 hover:shadow"
+                >
+                  <Compass className="h-3.5 w-3.5 text-[#5856D6] shrink-0" />
+                  <span>Inverse Solver</span>
+                </button>
+              </div>
+              <CopyShareLinkButton
+                params={params}
+                className="w-full h-9 rounded-xl transition-all duration-150 hover:-translate-y-0.5"
+              />
             </div>
-            <CopyShareLinkButton params={params} className="w-full h-10" />
           </div>
         </div>
 
