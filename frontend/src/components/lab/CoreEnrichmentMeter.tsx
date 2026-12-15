@@ -3,6 +3,8 @@ import { motion } from "framer-motion";
 interface CoreEnrichmentMeterProps {
   ironFraction: number | null;
   initialCoreFraction?: number;
+  ciLow?: number | null;
+  ciHigh?: number | null;
   isSuperMercury: boolean;
   compact?: boolean;
 }
@@ -10,10 +12,17 @@ interface CoreEnrichmentMeterProps {
 export function CoreEnrichmentMeter({
   ironFraction,
   initialCoreFraction = 0.3,
+  ciLow = null,
+  ciHigh = null,
   isSuperMercury,
   compact = false,
 }: CoreEnrichmentMeterProps) {
-  const pct = ironFraction !== null ? Math.min(100, Math.max(0, ironFraction * 100)) : 0;
+  const pct =
+    ironFraction !== null ? Math.min(100, Math.max(0, ironFraction * 100)) : 0;
+  const lowPct =
+    ciLow !== null ? Math.min(100, Math.max(0, ciLow * 100)) : null;
+  const highPct =
+    ciHigh !== null ? Math.min(100, Math.max(0, ciHigh * 100)) : null;
   const deltaPct =
     ironFraction !== null ? (ironFraction - initialCoreFraction) * 100 : null;
   const deltaLabel =
@@ -53,11 +62,19 @@ export function CoreEnrichmentMeter({
       </div>
 
       <div className="relative h-2 w-full overflow-hidden rounded-full bg-[#E5E5EA]">
+        {/* 80% Quantile Confidence Band */}
+        {lowPct !== null && highPct !== null && highPct > lowPct && (
+          <div
+            title={`80% CI: ${lowPct.toFixed(1)}% – ${highPct.toFixed(1)}%`}
+            style={{ left: `${lowPct}%`, width: `${highPct - lowPct}%` }}
+            className="absolute inset-y-0 rounded-full bg-[#30B0C7]/30"
+          />
+        )}
         <motion.div
           initial={{ width: 0 }}
           animate={{ width: `${pct}%` }}
           transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-          className={`h-full rounded-full ${
+          className={`relative z-10 h-full rounded-full ${
             isSuperMercury
               ? "bg-gradient-to-r from-[#FF9F0A] to-[#FF6B2B]"
               : "bg-[#30B0C7]"
@@ -67,13 +84,19 @@ export function CoreEnrichmentMeter({
           aria-hidden="true"
           title="Super-Mercury threshold (55% Z_lr)"
           style={{ left: "55%" }}
-          className="absolute top-0 bottom-0 w-px bg-black/25"
+          className="absolute top-0 bottom-0 z-20 w-px bg-black/25"
         />
       </div>
 
-      <div className="flex justify-between text-[10px] tabular-nums text-[#6E6E73]">
-        <span>0% Fe (Silicate)</span>
-        <span>55% Super-Mercury</span>
+      <div className="flex flex-wrap justify-between gap-2 text-[10px] tabular-nums text-[#6E6E73]">
+        <span>0% Fe</span>
+        {lowPct !== null && highPct !== null ? (
+          <span>
+            80% CI: {lowPct.toFixed(1)}%–{highPct.toFixed(1)}%
+          </span>
+        ) : (
+          <span>55% Super-Mercury</span>
+        )}
         <span>100% Core</span>
       </div>
     </div>

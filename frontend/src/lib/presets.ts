@@ -1,9 +1,9 @@
 import type { PredictRequest, PresetScenario } from "../types/api";
 
 export const PARAM_BOUNDS = {
-  target_mass: { min: 0.1, max: 10.0, decimals: 2 },
-  projectile_mass: { min: 0.01, max: 5.0, decimals: 2 },
-  impact_velocity_kms: { min: 5.0, max: 60.0, decimals: 1 },
+  target_mass: { min: 0.001, max: 10.0, decimals: 4 },
+  projectile_mass: { min: 0.0001, max: 5.0, decimals: 4 },
+  impact_velocity_kms: { min: 1.0, max: 60.0, decimals: 1 },
   impact_angle_deg: { min: 0, max: 90, decimals: 0 },
   orbital_inclination_deg: { min: -90, max: 90, decimals: 0 },
   target_obliquity_deg: { min: 0, max: 180, decimals: 0 },
@@ -23,14 +23,20 @@ export const DEFAULT_COMPLEX_ANGLES = {
 } as const;
 
 export const PRESET_SHORT_LABELS: Record<string, string> = {
-  "theia-impact": "Theia Impact",
+  "theia-impact": "Theia → Earth",
   "mercury-mantle-stripping": "Mercury Strip",
+  "pluto-charon-capture": "Pluto–Charon",
+  "super-earth-merger": "Super-Earth",
   "super-earth-disruption": "Super-Earth",
   "gentle-accretion": "Gentle Merger",
 };
 
 export function getPresetShortLabel(preset: PresetScenario): string {
-  return PRESET_SHORT_LABELS[preset.id] ?? preset.name.split(" (")[0];
+  return (
+    preset.short_label ??
+    PRESET_SHORT_LABELS[preset.id] ??
+    preset.name.split(" (")[0]
+  );
 }
 
 function clampAndRound(

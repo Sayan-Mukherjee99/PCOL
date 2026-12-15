@@ -109,7 +109,7 @@ function createRockyMoltenTexture(
   return { map, emissiveMap };
 }
 
-const DEBRIS_COUNT = 160;
+const DEBRIS_COUNT = 220;
 
 interface SceneProps extends CollisionViewport3DProps {
   replayNonce: number;
@@ -192,13 +192,13 @@ function CollisionScene({
     []
   );
 
-  // Cube-root physical radius scaling
+  // Cube-root physical radius scaling (clamped so dwarf planets remain legible)
   const rTarget = useMemo(
-    () => THREE.MathUtils.clamp(0.56 * Math.cbrt(params.target_mass), 0.3, 1.2),
+    () => THREE.MathUtils.clamp(0.56 * Math.cbrt(params.target_mass), 0.22, 1.2),
     [params.target_mass]
   );
   const rProjectile = useMemo(
-    () => THREE.MathUtils.clamp(0.56 * Math.cbrt(params.projectile_mass), 0.16, 0.94),
+    () => THREE.MathUtils.clamp(0.56 * Math.cbrt(params.projectile_mass), 0.12, 0.94),
     [params.projectile_mass]
   );
 
@@ -487,9 +487,12 @@ function CollisionScene({
         targetMatRef.current.emissiveIntensity = heat;
       }
 
-      // Partial Accretion renders an orbiting molten debris ring
+      // Partial Accretion or significant circumplanetary debris disk renders instanced orbiting debris
+      const hasDisk =
+        regime === "Partial Accretion" ||
+        (prediction?.debris_disk_mass_ratio ?? 0) > 0.002;
       if (ring) {
-        if (regime === "Partial Accretion") {
+        if (hasDisk) {
           ring.visible = true;
           ring.position.copy(target.position);
           ring.rotation.z += dt * 0.4;
@@ -501,15 +504,26 @@ function CollisionScene({
       }
 
       if (debris) {
-        if (regime === "Partial Accretion" && postT < 4.5) {
+        if (hasDisk) {
           debris.visible = true;
+          const diskDensity = Math.min(
+            1,
+            0.35 + (prediction?.debris_disk_mass_ratio ?? 0.02) * 14
+          );
+          const activeCount = Math.max(40, Math.round(DEBRIS_COUNT * diskDensity));
           for (let i = 0; i < DEBRIS_COUNT; i++) {
+            if (i >= activeCount) {
+              dummyObj.scale.setScalar(0.0001);
+              dummyObj.updateMatrix();
+              debris.setMatrixAt(i, dummyObj.matrix);
+              continue;
+            }
             const seed = debrisSeeds[i];
             const angle = postT * (1.2 + (i % 5) * 0.15) + i;
-            const orbitR = mergedRadius * (1.45 + (i % 9) * 0.08);
+            const orbitR = mergedRadius * (1.42 + (i % 11) * 0.075);
             dummyObj.position.set(
               target.position.x + Math.cos(angle) * orbitR,
-              target.position.y + seed.dir.y * 0.14,
+              target.position.y + seed.dir.y * 0.12,
               Math.sin(angle) * orbitR
             );
             dummyObj.scale.setScalar(seed.size * 0.8);

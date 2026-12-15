@@ -37,5 +37,9 @@
     "debris_mass_fraction": 0.994107,
     "post_impact_core_fraction": 0.780397
   },
-  "trained_at_utc": "2026-12-13T15:01:18.932773+00:00"
+  "quantile_80_coverage": {
+    "largest_remnant_mass": 0.9108,
+    "post_impact_core_fraction": 0.871
+  },
+  "trained_at_utc": "2026-12-15T15:17:07.009374+00:00"
 }

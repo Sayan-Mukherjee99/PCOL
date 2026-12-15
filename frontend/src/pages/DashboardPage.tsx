@@ -1,7 +1,8 @@
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useCallback, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Compass,
   Download,
   GitMerge,
   Globe,
@@ -15,12 +16,23 @@ import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
 import { ParameterAttributionCard } from "../components/lab/ParameterAttributionCard";
 import { AdvancedAnglesSection } from "../components/lab/AdvancedAnglesSection";
 import { CopyShareLinkButton } from "../components/lab/CopyShareLinkButton";
+import { InverseSolverDrawer } from "../components/lab/InverseSolverDrawer";
 import { SliderRow } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
-import { CollisionViewport3D } from "../components/three/CollisionViewport3D";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
 import { getPresetShortLabel } from "../lib/presets";
-import type { ExoplanetRecord, PredictRequest, PredictResponse } from "../types/api";
+import type {
+  ExoplanetRecord,
+  PredictRequest,
+  PredictResponse,
+  SbdbBodyRecord,
+} from "../types/api";
+
+const CollisionViewport3D = lazy(() =>
+  import("../components/three/CollisionViewport3D").then((m) => ({
+    default: m.CollisionViewport3D,
+  }))
+);
 
 interface SimulationRunEntry {
   id: string;
@@ -45,7 +57,12 @@ const REGIME_PILL_STYLES: Record<string, string> = {
 export function DashboardPage() {
   const [history, setHistory] = useState<SimulationRunEntry[]>([]);
   const [exoplanetModalOpen, setExoplanetModalOpen] = useState<boolean>(false);
+  const [inverseDrawerOpen, setInverseDrawerOpen] = useState<boolean>(false);
   const [importedExoplanet, setImportedExoplanet] = useState<ExoplanetRecord | null>(null);
+  const [importedSmallBody, setImportedSmallBody] = useState<{
+    body: SbdbBodyRecord;
+    role: "target" | "projectile";
+  } | null>(null);
 
   const handlePredictSuccess = useCallback(
     (
@@ -92,6 +109,7 @@ export function DashboardPage() {
     setSimPhase,
     updateParam,
     selectPreset,
+    loadScenario,
     simulateImpact,
     reloadParamsAndSimulate,
     chainRemnantToNextTarget,
@@ -135,13 +153,21 @@ export function DashboardPage() {
       "Escape_Velocity_kms",
       "Normalized_Velocity_v_vesc",
       "Impact_Parameter_b",
+      "Analytical_Remnant_M_earth",
+      "Analytical_Energy_Ratio_QR_QRD",
+      "Debris_Disk_Mass_Ratio",
+      "Volatile_Retention_Fraction",
+      "Remnant_Mass_CI_Low",
+      "Remnant_Mass_CI_High",
+      "Core_Fraction_CI_Low",
+      "Core_Fraction_CI_High",
     ];
 
     const rows = history.map((item) => [
       item.timestamp,
       `"${item.source.replace(/"/g, '""')}"`,
-      item.inputs.target_mass.toFixed(3),
-      item.inputs.projectile_mass.toFixed(3),
+      item.inputs.target_mass.toFixed(4),
+      item.inputs.projectile_mass.toFixed(4),
       item.inputs.impact_velocity_kms.toFixed(2),
       item.inputs.impact_angle_deg.toFixed(1),
       item.inputs.orbital_inclination_deg.toFixed(1),
@@ -163,6 +189,14 @@ export function DashboardPage() {
       item.result.escape_velocity_kms.toFixed(3),
       item.result.v_mutual.toFixed(4),
       item.result.impact_parameter_b.toFixed(4),
+      item.result.analytical_remnant_mass.toFixed(4),
+      item.result.analytical_energy_ratio.toFixed(4),
+      item.result.debris_disk_mass_ratio.toFixed(4),
+      item.result.volatile_retention_fraction.toFixed(4),
+      item.result.remnant_mass_ci_low.toFixed(4),
+      item.result.remnant_mass_ci_high.toFixed(4),
+      item.result.core_fraction_ci_low.toFixed(4),
+      item.result.core_fraction_ci_high.toFixed(4),
     ]);
 
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join(
@@ -237,6 +271,7 @@ export function DashboardPage() {
                     type="button"
                     onClick={() => {
                       setImportedExoplanet(null);
+                      setImportedSmallBody(null);
                       selectPreset(preset);
                     }}
                     className={`min-w-0 whitespace-nowrap rounded-lg px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors border ${
@@ -252,14 +287,24 @@ export function DashboardPage() {
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setExoplanetModalOpen(true)}
-              className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#0071E3] shadow-sm transition-colors"
-            >
-              <Globe className="h-3.5 w-3.5 shrink-0" />
-              <span>Import NASA Exoplanet</span>
-            </button>
+            <div className="mt-2 grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setExoplanetModalOpen(true)}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#0071E3] shadow-sm transition-colors"
+              >
+                <Globe className="h-3.5 w-3.5 shrink-0" />
+                <span>Import NASA / JPL Body</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInverseDrawerOpen(true)}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-white hover:bg-[#FFFFFF] border border-black/[0.08] px-3 py-2 text-[12px] font-medium text-[#5856D6] shadow-sm transition-colors"
+              >
+                <Compass className="h-3.5 w-3.5 shrink-0" />
+                <span>Inverse Collision Solver</span>
+              </button>
+            </div>
 
             {importedExoplanet && (
               <div className="rounded-xl bg-white border border-[#0071E3]/25 px-3 py-2 text-[11px] space-y-0.5">
@@ -268,13 +313,32 @@ export function DashboardPage() {
                     {importedExoplanet.pl_name}
                   </span>
                   <span className="tabular-nums font-semibold text-[#0071E3]">
-                    {importedExoplanet.pl_bmasse.toFixed(2)} M⊕
+                    {importedExoplanet.pl_bmasse.toFixed(3)} M⊕
                   </span>
                 </div>
                 <p className="text-[#6E6E73] truncate">
                   Host: {importedExoplanet.hostname}
                   {importedExoplanet.pl_rade !== null ? ` · ${importedExoplanet.pl_rade.toFixed(2)} R⊕` : ""}
                   {importedExoplanet.sy_dist !== null ? ` · ${importedExoplanet.sy_dist.toFixed(1)} pc` : ""}
+                </p>
+              </div>
+            )}
+
+            {importedSmallBody && (
+              <div className="rounded-xl bg-white border border-[#5856D6]/25 px-3 py-2 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-semibold text-[#1D1D1F] truncate">
+                    {importedSmallBody.body.short_name} ({importedSmallBody.role})
+                  </span>
+                  <span className="tabular-nums font-semibold text-[#5856D6]">
+                    {importedSmallBody.body.mass_earth.toFixed(4)} M⊕
+                  </span>
+                </div>
+                <p className="text-[#6E6E73] truncate">
+                  JPL SBDB · {importedSmallBody.body.orbit_class ?? importedSmallBody.body.kind}
+                  {importedSmallBody.body.diameter_km !== null
+                    ? ` · ${importedSmallBody.body.diameter_km.toFixed(0)} km`
+                    : ""}
                 </p>
               </div>
             )}
@@ -290,29 +354,29 @@ export function DashboardPage() {
               id="dash-target-mass"
               label="Target Mass"
               value={params.target_mass}
-              min={0.1}
+              min={0.001}
               max={10.0}
-              step={0.05}
+              step={params.target_mass < 0.05 ? 0.001 : 0.05}
               unit="M⊕"
-              decimals={2}
+              decimals={params.target_mass < 0.05 ? 4 : 2}
               onChange={(v) => updateParam("target_mass", v)}
             />
             <SliderRow
               id="dash-projectile-mass"
               label="Projectile Mass"
               value={params.projectile_mass}
-              min={0.01}
-              max={5.0}
-              step={0.01}
+              min={0.0001}
+              max={Math.max(0.001, params.target_mass)}
+              step={params.projectile_mass < 0.02 ? 0.0005 : 0.01}
               unit="M⊕"
-              decimals={2}
+              decimals={params.projectile_mass < 0.02 ? 4 : 2}
               onChange={(v) => updateParam("projectile_mass", v)}
             />
             <SliderRow
               id="dash-velocity"
               label="Impact Velocity"
               value={params.impact_velocity_kms}
-              min={5.0}
+              min={1.0}
               max={60.0}
               step={0.5}
               unit="km/s"
@@ -425,7 +489,13 @@ export function DashboardPage() {
             </p>
             <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
               <p className="tabular-nums text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
-                {prediction ? `${largestRemnant.toFixed(3)} M⊕` : "—"}
+                {prediction
+                  ? `${
+                      largestRemnant < 0.01
+                        ? largestRemnant.toFixed(4)
+                        : largestRemnant.toFixed(3)
+                    } M⊕`
+                  : "—"}
               </p>
               <span className="tabular-nums text-[11px] text-[#6E6E73]">
                 {totalMass > 0 && prediction
@@ -433,6 +503,15 @@ export function DashboardPage() {
                   : ""}
               </span>
             </div>
+            {prediction && (
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-[10px] tabular-nums text-[#6E6E73]">
+                <span>
+                  80% CI: {prediction.remnant_mass_ci_low.toFixed(3)}–
+                  {prediction.remnant_mass_ci_high.toFixed(3)}
+                </span>
+                <span>L&amp;S: {prediction.analytical_remnant_mass.toFixed(3)} M⊕</span>
+              </div>
+            )}
             {canChainRemnant && (
               <button
                 type="button"
@@ -459,6 +538,16 @@ export function DashboardPage() {
                   : ""}
               </span>
             </div>
+            {prediction && (
+              <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2 text-[10px] tabular-nums text-[#6E6E73]">
+                <span>
+                  Disk {(prediction.debris_disk_mass_ratio * 100).toFixed(1)}%
+                </span>
+                <span>
+                  Volatiles {(prediction.volatile_retention_fraction * 100).toFixed(0)}%
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="min-w-0 rounded-2xl bg-[#F5F5F7] border border-black/[0.06] px-4 py-3.5">
@@ -475,19 +564,33 @@ export function DashboardPage() {
                   : ""}
               </span>
             </div>
+            {prediction && (
+              <div className="mt-1 flex items-center justify-between text-[10px] tabular-nums text-[#6E6E73]">
+                <span>L&amp;S Q_R / Q*_RD</span>
+                <span>{prediction.analytical_energy_ratio.toFixed(2)}×</span>
+              </div>
+            )}
           </div>
         </section>
 
         {/* Middle Split Row: 3D Collision Viewport (60%) + Live Phase Space Plot (40%) */}
         <section className="grid grid-cols-1 lg:grid-cols-10 gap-4 items-stretch">
           <div className="lg:col-span-6 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14] min-h-[300px] sm:min-h-[380px]">
-            <CollisionViewport3D
-              params={params}
-              prediction={prediction}
-              simRunId={simRunId}
-              simPhase={simPhase}
-              onPhaseChange={setSimPhase}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full min-h-[300px] w-full items-center justify-center bg-[#0B0D14] text-[13px] text-white/60">
+                  Initializing 3D orbital viewport...
+                </div>
+              }
+            >
+              <CollisionViewport3D
+                params={params}
+                prediction={prediction}
+                simRunId={simRunId}
+                simPhase={simPhase}
+                onPhaseChange={setSimPhase}
+              />
+            </Suspense>
           </div>
 
           <div className="lg:col-span-4 rounded-3xl bg-[#F5F5F7] border border-black/[0.06] p-4 flex flex-col justify-between gap-4">
@@ -505,6 +608,8 @@ export function DashboardPage() {
                   null
                 }
                 initialCoreFraction={params.target_core_fraction}
+                ciLow={prediction?.core_fraction_ci_low ?? null}
+                ciHigh={prediction?.core_fraction_ci_high ?? null}
                 isSuperMercury={prediction?.super_mercury_candidate ?? false}
                 compact
               />
@@ -647,12 +752,62 @@ export function DashboardPage() {
         open={exoplanetModalOpen}
         onClose={() => setExoplanetModalOpen(false)}
         onSelectPlanet={(planet) => {
+          setImportedSmallBody(null);
           setImportedExoplanet(planet);
-          const clampedMass = Number(Math.min(10.0, Math.max(0.1, planet.pl_bmasse)).toFixed(2));
-          updateParam("target_mass", clampedMass);
-          if (planet.is_super_mercury_candidate) {
-            updateParam("target_core_fraction", 0.55);
+          const clampedTarget = Number(
+            Math.min(10.0, Math.max(0.001, planet.pl_bmasse)).toFixed(4)
+          );
+          const clampedProj = Math.min(params.projectile_mass, clampedTarget);
+          loadScenario(
+            {
+              ...params,
+              target_mass: clampedTarget,
+              projectile_mass: clampedProj,
+              target_core_fraction: planet.is_super_mercury_candidate
+                ? 0.55
+                : params.target_core_fraction,
+            },
+            `NASA: ${planet.pl_name}`
+          );
+        }}
+        onSelectSmallBody={(body, role) => {
+          setImportedExoplanet(null);
+          setImportedSmallBody({ body, role });
+          if (role === "target") {
+            const clampedTarget = Number(
+              Math.min(10.0, Math.max(0.001, body.mass_earth)).toFixed(4)
+            );
+            const clampedProj = Math.min(params.projectile_mass, clampedTarget);
+            loadScenario(
+              {
+                ...params,
+                target_mass: clampedTarget,
+                projectile_mass: clampedProj,
+              },
+              `JPL SBDB: ${body.short_name}`
+            );
+          } else {
+            const clampedProj = Number(
+              Math.min(params.target_mass, Math.max(0.0001, body.mass_earth)).toFixed(4)
+            );
+            loadScenario(
+              {
+                ...params,
+                projectile_mass: clampedProj,
+              },
+              `JPL SBDB: ${body.short_name}`
+            );
           }
+        }}
+      />
+
+      <InverseSolverDrawer
+        open={inverseDrawerOpen}
+        onClose={() => setInverseDrawerOpen(false)}
+        onLoadCandidate={(candidateParams, label) => {
+          setImportedExoplanet(null);
+          setImportedSmallBody(null);
+          loadScenario(candidateParams, label);
         }}
       />
     </div>

@@ -1,5 +1,13 @@
+import { useEffect, useMemo, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { predictBatchSweep } from "../../lib/api";
 import { computeNormalizedVelocity } from "../../lib/physics";
-import type { PredictRequest, PredictResponse } from "../../types/api";
+import type {
+  AnalyticalCurvePoint,
+  BatchSweepPoint,
+  PredictRequest,
+  PredictResponse,
+} from "../../types/api";
 
 interface PhaseSpacePlotProps {
   params: PredictRequest;
@@ -20,10 +28,27 @@ const CHART = {
   yMax: 7.5,
 };
 
+const ANGLES_GRID = Array.from({ length: 20 }, (_, i) =>
+  Number(((i / 19) * 89).toFixed(1))
+);
+const V_GRID = Array.from({ length: 20 }, (_, i) =>
+  Number((0.8 + (i / 19) * 6.4).toFixed(3))
+);
+
+const REGIME_RGBA: Record<string, [number, number, number]> = {
+  "Perfect Merger": [52, 199, 89],
+  "Partial Accretion": [0, 113, 227],
+  "Hit-and-Run": [255, 159, 10],
+  "Catastrophic Disruption": [255, 59, 48],
+};
+
 function xToPx(angleDeg: number): number {
   const plotW = CHART.width - CHART.padLeft - CHART.padRight;
   const clamped = Math.min(CHART.xMax, Math.max(CHART.xMin, angleDeg));
-  return CHART.padLeft + ((clamped - CHART.xMin) / (CHART.xMax - CHART.xMin)) * plotW;
+  return (
+    CHART.padLeft +
+    ((clamped - CHART.xMin) / (CHART.xMax - CHART.xMin)) * plotW
+  );
 }
 
 function yToPx(vNorm: number): number {
@@ -41,8 +66,66 @@ export function PhaseSpacePlot({
   prediction,
   compact = false,
 }: PhaseSpacePlotProps) {
+  const [gridPoints, setGridPoints] = useState<BatchSweepPoint[]>([]);
+  const [analyticalCurve, setAnalyticalCurve] = useState<AnalyticalCurvePoint[]>([]);
+  const [sweepMs, setSweepMs] = useState<number | null>(null);
+  const [loadingSweep, setLoadingSweep] = useState<boolean>(false);
+  const [showAnalytical, setShowAnalytical] = useState<boolean>(true);
+  const [hovered, setHovered] = useState<BatchSweepPoint | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLoadingSweep(true);
+      predictBatchSweep(
+        {
+          target_mass: params.target_mass,
+          projectile_mass: params.projectile_mass,
+          orbital_inclination_deg: params.orbital_inclination_deg,
+          target_obliquity_deg: params.target_obliquity_deg,
+          projectile_obliquity_deg: params.projectile_obliquity_deg,
+          target_spin_crit: params.target_spin_crit,
+          target_core_fraction: params.target_core_fraction,
+          projectile_core_fraction: params.projectile_core_fraction,
+          angles_deg: ANGLES_GRID,
+          v_mutual_values: V_GRID,
+        },
+        controller.signal
+      )
+        .then((res) => {
+          setGridPoints(res.points);
+          setAnalyticalCurve(res.analytical_disruption_curve);
+          setSweepMs(res.elapsed_ms);
+        })
+        .catch(() => {
+          // Retain previous map if aborted or offline
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoadingSweep(false);
+        });
+    }, 180);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    params.target_mass,
+    params.projectile_mass,
+    params.orbital_inclination_deg,
+    params.target_obliquity_deg,
+    params.projectile_obliquity_deg,
+    params.target_spin_crit,
+    params.target_core_fraction,
+    params.projectile_core_fraction,
+  ]);
+
   const liveVMutual =
-    prediction && Math.abs(prediction.impact_parameter_b - Math.sin((params.impact_angle_deg * Math.PI) / 180)) < 0.005
+    prediction &&
+    Math.abs(
+      prediction.impact_parameter_b -
+        Math.sin((params.impact_angle_deg * Math.PI) / 180)
+    ) < 0.005
       ? prediction.v_mutual
       : computeNormalizedVelocity(
           params.target_mass,
@@ -58,103 +141,103 @@ export function PhaseSpacePlot({
 
   const plotRight = CHART.width - CHART.padRight;
   const plotBottom = CHART.height - CHART.padBottom;
+  const plotW = plotRight - CHART.padLeft;
+  const plotH = plotBottom - CHART.padTop;
 
-  // Approximate Leinhardt-Stewart regime boundary polygons in (angle, v/v_esc)
-  // 1. Perfect Merger: low v/v_esc (0.5 -> 1.35 at 0 deg, tapering to 1.05 at 55 deg)
-  const mergerPoints = [
-    [0, 0.5],
-    [55, 0.5],
-    [55, 1.02],
-    [30, 1.15],
-    [0, 1.38],
-  ]
-    .map(([x, y]) => `${xToPx(x)},${yToPx(y)}`)
-    .join(" ");
+  const cellW = plotW / ANGLES_GRID.length + 0.6;
+  const cellH = plotH / V_GRID.length + 0.6;
 
-  // 2. Partial Accretion: intermediate velocity below catastrophic disruption & below grazing hit-and-run
-  const accretionPoints = [
-    [0, 1.38],
-    [30, 1.15],
-    [55, 1.02],
-    [55, 1.25],
-    [34, 1.55],
-    [34, 3.05],
-    [15, 2.55],
-    [0, 2.25],
-  ]
-    .map(([x, y]) => `${xToPx(x)},${yToPx(y)}`)
-    .join(" ");
-
-  // 3. Hit-and-Run: oblique collisions (angle >= 34 deg) at moderate-to-high velocity below super-disruption
-  const hitAndRunPoints = [
-    [34, 1.55],
-    [55, 1.25],
-    [55, 1.02],
-    [55, 0.5],
-    [90, 0.5],
-    [90, 6.4],
-    [60, 4.9],
-    [34, 3.05],
-  ]
-    .map(([x, y]) => `${xToPx(x)},${yToPx(y)}`)
-    .join(" ");
-
-  // 4. Catastrophic Disruption: high specific impact energy above critical velocity curve
-  const disruptionPoints = [
-    [0, 2.25],
-    [15, 2.55],
-    [34, 3.05],
-    [60, 4.9],
-    [90, 6.4],
-    [90, 7.5],
-    [0, 7.5],
-  ]
-    .map(([x, y]) => `${xToPx(x)},${yToPx(y)}`)
-    .join(" ");
+  const analyticalPath = useMemo(() => {
+    if (analyticalCurve.length === 0) return "";
+    return analyticalCurve
+      .map((pt, idx) => {
+        const px = xToPx(pt.impact_angle_deg);
+        const py = yToPx(pt.v_mutual);
+        return `${idx === 0 ? "M" : "L"}${px.toFixed(1)},${py.toFixed(1)}`;
+      })
+      .join(" ");
+  }, [analyticalCurve]);
 
   return (
     <div className="w-full">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
-          <h3
-            className={`${
-              compact ? "text-[16px]" : "text-[20px]"
-            } font-semibold tracking-[-0.02em] text-[#1D1D1F]`}
-          >
-            Collision Regime Phase Space
-          </h3>
+          <div className="flex items-center gap-2">
+            <h3
+              className={`${
+                compact ? "text-[16px]" : "text-[20px]"
+              } font-semibold tracking-[-0.02em] text-[#1D1D1F]`}
+            >
+              2D Regime Phase Map
+            </h3>
+            {loadingSweep && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0071E3]" />
+            )}
+          </div>
           <p className="text-[12px] text-[#6E6E73]">
-            Impact Angle (θ) vs. Normalized Velocity (v / v_esc)
+            400-point XGBoost sweep: Impact Angle (θ) vs. Normalized Velocity (v / v_esc)
+            {sweepMs !== null ? ` · ${sweepMs.toFixed(1)} ms` : ""}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-3 py-1 text-[11px] font-medium tabular-nums text-[#1D1D1F]">
-          <span className="h-2 w-2 rounded-full bg-[#0071E3] animate-pulse" />
-          <span>
-            θ = {params.impact_angle_deg.toFixed(0)}° · v/v_esc ={" "}
-            {liveVMutual.toFixed(2)}×
-          </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-pressed={showAnalytical}
+            onClick={() => setShowAnalytical((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+              showAnalytical
+                ? "bg-[#1D1D1F] text-white border-[#1D1D1F]"
+                : "bg-[#F5F5F7] text-[#6E6E73] border-black/[0.08] hover:text-[#1D1D1F]"
+            }`}
+          >
+            <span className="h-1.5 w-3 rounded-full bg-current" />
+            <span>L&amp;S (2012) Q*_RD Curve</span>
+          </button>
+
+          <div className="flex items-center gap-2 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-3 py-1 text-[11px] font-medium tabular-nums text-[#1D1D1F]">
+            <span className="h-2 w-2 rounded-full bg-[#0071E3] animate-pulse" />
+            <span>
+              θ = {params.impact_angle_deg.toFixed(0)}° · v/v_esc ={" "}
+              {liveVMutual.toFixed(2)}×
+            </span>
+          </div>
         </div>
       </div>
 
-      <div className="w-full rounded-2xl bg-white border border-black/[0.06] p-2 sm:p-3">
+      <div className="relative w-full rounded-2xl bg-white border border-black/[0.06] p-2 sm:p-3">
         <svg
           viewBox={`0 0 ${CHART.width} ${CHART.height}`}
           className="w-full h-auto overflow-visible"
           role="img"
-          aria-label="Collision Regime Phase Space Plot"
+          aria-label="2D Collision Regime Phase Map"
+          onMouseLeave={() => setHovered(null)}
         >
-          {/* Soft Apple Regime Region Fills */}
-          <polygon points={mergerPoints} fill="rgba(52, 199, 89, 0.12)" />
-          <polygon points={accretionPoints} fill="rgba(0, 113, 227, 0.12)" />
-          <polygon points={hitAndRunPoints} fill="rgba(255, 159, 10, 0.12)" />
-          <polygon points={disruptionPoints} fill="rgba(255, 59, 48, 0.12)" />
+          {/* Vectorized 20x20 ML Phase Cells */}
+          {gridPoints.map((pt, idx) => {
+            const rgb = REGIME_RGBA[pt.regime] ?? [0, 113, 227];
+            const alpha = (0.10 + pt.confidence * 0.18).toFixed(3);
+            const x = xToPx(pt.impact_angle_deg) - cellW * 0.5;
+            const y = yToPx(pt.v_mutual) - cellH * 0.5;
+            return (
+              <rect
+                key={idx}
+                x={Math.max(CHART.padLeft, x)}
+                y={Math.max(CHART.padTop, y)}
+                width={cellW}
+                height={cellH}
+                fill={`rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`}
+                onMouseEnter={() => setHovered(pt)}
+                className="cursor-crosshair"
+              />
+            );
+          })}
 
           {/* Crisp #D2D2D7 Gridlines */}
           {xTicks.map((tick) => {
             const x = xToPx(tick);
             return (
-              <g key={`x-${tick}`}>
+              <g key={`x-${tick}`} className="pointer-events-none">
                 <line
                   x1={x}
                   y1={CHART.padTop}
@@ -179,7 +262,7 @@ export function PhaseSpacePlot({
           {yTicks.map((tick) => {
             const y = yToPx(tick);
             return (
-              <g key={`y-${tick}`}>
+              <g key={`y-${tick}`} className="pointer-events-none">
                 <line
                   x1={CHART.padLeft}
                   y1={y}
@@ -201,57 +284,36 @@ export function PhaseSpacePlot({
             );
           })}
 
+          {/* Leinhardt & Stewart (2012) Analytical Q_R = Q*_RD Curve */}
+          {showAnalytical && analyticalPath && (
+            <path
+              d={analyticalPath}
+              fill="none"
+              stroke="#1D1D1F"
+              strokeWidth={2}
+              strokeDasharray="6 4"
+              className="pointer-events-none"
+            />
+          )}
+
           {/* Outer Plot Frame */}
           <rect
             x={CHART.padLeft}
             y={CHART.padTop}
-            width={plotRight - CHART.padLeft}
-            height={plotBottom - CHART.padTop}
+            width={plotW}
+            height={plotH}
             fill="none"
             stroke="#D2D2D7"
             strokeWidth={1}
+            className="pointer-events-none"
           />
 
-          {/* Subtle Region Labels */}
-          <text
-            x={xToPx(16)}
-            y={yToPx(0.88)}
-            textAnchor="middle"
-            className="fill-[#248A3D] text-[11px] font-semibold"
-          >
-            Perfect Merger
-          </text>
-          <text
-            x={xToPx(17)}
-            y={yToPx(1.85)}
-            textAnchor="middle"
-            className="fill-[#0071E3] text-[11px] font-semibold"
-          >
-            Partial Accretion
-          </text>
-          <text
-            x={xToPx(64)}
-            y={yToPx(2.45)}
-            textAnchor="middle"
-            className="fill-[#B25000] text-[11px] font-semibold"
-          >
-            Hit-and-Run
-          </text>
-          <text
-            x={xToPx(28)}
-            y={yToPx(5.4)}
-            textAnchor="middle"
-            className="fill-[#D70015] text-[11px] font-semibold"
-          >
-            Catastrophic Disruption
-          </text>
-
-          {/* Axis Titles (#1D1D1F) */}
+          {/* Axis Titles */}
           <text
             x={(CHART.padLeft + plotRight) / 2}
             y={CHART.height - 8}
             textAnchor="middle"
-            className="fill-[#1D1D1F] text-[12px] font-medium"
+            className="fill-[#1D1D1F] text-[12px] font-medium pointer-events-none"
           >
             Impact Angle θ (deg)
           </text>
@@ -260,7 +322,7 @@ export function PhaseSpacePlot({
             y={(CHART.padTop + plotBottom) / 2}
             textAnchor="middle"
             transform={`rotate(-90 16 ${(CHART.padTop + plotBottom) / 2})`}
-            className="fill-[#1D1D1F] text-[12px] font-medium"
+            className="fill-[#1D1D1F] text-[12px] font-medium pointer-events-none"
           >
             Normalized Velocity (v / v_esc)
           </text>
@@ -273,8 +335,9 @@ export function PhaseSpacePlot({
             y2={plotBottom}
             stroke="#0071E3"
             strokeWidth={1}
-            strokeOpacity={0.35}
+            strokeOpacity={0.4}
             strokeDasharray="4 4"
+            className="pointer-events-none"
           />
           <line
             x1={CHART.padLeft}
@@ -283,12 +346,20 @@ export function PhaseSpacePlot({
             y2={cy}
             stroke="#0071E3"
             strokeWidth={1}
-            strokeOpacity={0.35}
+            strokeOpacity={0.4}
             strokeDasharray="4 4"
+            className="pointer-events-none"
           />
 
           {/* Pulsing #0071E3 Crosshair Dot */}
-          <circle cx={cx} cy={cy} r={11} fill="#0071E3" fillOpacity={0.18}>
+          <circle
+            cx={cx}
+            cy={cy}
+            r={11}
+            fill="#0071E3"
+            fillOpacity={0.18}
+            className="pointer-events-none"
+          >
             <animate
               attributeName="r"
               values="8;15;8"
@@ -309,8 +380,22 @@ export function PhaseSpacePlot({
             fill="#0071E3"
             stroke="#FFFFFF"
             strokeWidth={2}
+            className="pointer-events-none"
           />
         </svg>
+
+        {hovered && (
+          <div className="pointer-events-none absolute top-4 right-4 rounded-xl bg-white/95 backdrop-blur-md border border-black/[0.08] px-3 py-2 text-[11px] shadow-sm tabular-nums">
+            <p className="font-semibold text-[#1D1D1F]">{hovered.regime}</p>
+            <p className="text-[#6E6E73]">
+              θ={hovered.impact_angle_deg.toFixed(0)}° · v/v_esc={hovered.v_mutual.toFixed(2)}×
+            </p>
+            <p className="text-[#0071E3] font-medium">
+              Conf {(hovered.confidence * 100).toFixed(0)}% · M_lr/M_tot{" "}
+              {hovered.largest_remnant_mass_ratio.toFixed(2)}
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Legend Pills */}
@@ -331,6 +416,12 @@ export function PhaseSpacePlot({
           <span className="h-2.5 w-2.5 rounded-full bg-[#FF3B30]/40 border border-[#FF3B30]" />
           Catastrophic Disruption
         </span>
+        {showAnalytical && (
+          <span className="inline-flex items-center gap-1.5 ml-auto text-[#1D1D1F] font-medium">
+            <span className="inline-block w-4 border-t-2 border-dashed border-[#1D1D1F]" />
+            L&amp;S (2012) Disruption Threshold
+          </span>
+        )}
       </div>
     </div>
   );

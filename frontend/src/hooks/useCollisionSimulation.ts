@@ -384,7 +384,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     }
 
     const nextTargetMass = Number(
-      Math.min(10.0, Math.max(0.1, currentPred.largest_remnant_mass)).toFixed(2)
+      Math.min(10.0, Math.max(0.001, currentPred.largest_remnant_mass)).toFixed(4)
     );
     const postCore =
       currentPred.post_impact_core_fraction ??
@@ -435,6 +435,23 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     }
   }, [runPrediction, selectPreset]);
 
+  const loadScenario = useCallback(
+    (input: PredictRequest, label = "Reconstructed Scenario") => {
+      if (animFrameRef.current !== null) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      setActivePresetId("custom");
+      setChainIndex(null);
+      setSimPhase("idle");
+      setSimRunId(0);
+      setParams(input);
+      syncUrlWithParams(input);
+      void runPrediction(input, false, label);
+    },
+    [runPrediction]
+  );
+
   return {
     presets,
     activePresetId,
@@ -453,6 +470,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     reloadParamsAndSimulate,
     chainRemnantToNextTarget,
     resetSimulation,
+    loadScenario,
   };
 }
 

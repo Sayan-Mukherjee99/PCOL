@@ -1,12 +1,29 @@
-import type { CSSProperties } from "react";
+import { lazy, Suspense, useState, type CSSProperties } from "react";
 import { motion } from "framer-motion";
-import { Activity, CheckCircle2, Loader2, Play, RotateCcw, Sparkles } from "lucide-react";
+import {
+  Activity,
+  CheckCircle2,
+  Compass,
+  Globe2,
+  Loader2,
+  Play,
+  RotateCcw,
+  Sparkles,
+} from "lucide-react";
 import { AdvancedAnglesSection } from "./AdvancedAnglesSection";
 import { CoreEnrichmentMeter } from "./CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "./CopyShareLinkButton";
+import { InverseSolverDrawer } from "./InverseSolverDrawer";
+import { ExoplanetModal } from "../ExoplanetModal";
 import type { CollisionSimulationController } from "../../hooks/useCollisionSimulation";
 import { getPresetShortLabel } from "../../lib/presets";
-import { CollisionViewport3D } from "../three/CollisionViewport3D";
+import type { ExoplanetRecord, SbdbBodyRecord } from "../../types/api";
+
+const CollisionViewport3D = lazy(() =>
+  import("../three/CollisionViewport3D").then((m) => ({
+    default: m.CollisionViewport3D,
+  }))
+);
 
 const REGIME_ORDER = [
   "Perfect Merger",
@@ -107,9 +124,56 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     setSimPhase,
     updateParam,
     selectPreset,
+    loadScenario,
     simulateImpact,
     resetSimulation,
   } = sim;
+
+  const [bodyModalOpen, setBodyModalOpen] = useState(false);
+  const [inverseOpen, setInverseOpen] = useState(false);
+
+  const handleSelectExoplanet = (planet: ExoplanetRecord) => {
+    const clampedTarget = Math.min(10.0, Math.max(0.001, planet.pl_bmasse));
+    const clampedProj = Math.min(params.projectile_mass, clampedTarget);
+    loadScenario(
+      {
+        ...params,
+        target_mass: Number(clampedTarget.toFixed(4)),
+        projectile_mass: Number(clampedProj.toFixed(4)),
+      },
+      `NASA: ${planet.pl_name}`
+    );
+  };
+
+  const handleSelectSmallBody = (
+    body: SbdbBodyRecord,
+    role: "target" | "projectile"
+  ) => {
+    if (role === "target") {
+      const clampedTarget = Math.min(10.0, Math.max(0.001, body.mass_earth));
+      const clampedProj = Math.min(params.projectile_mass, clampedTarget);
+      loadScenario(
+        {
+          ...params,
+          target_mass: Number(clampedTarget.toFixed(4)),
+          projectile_mass: Number(clampedProj.toFixed(4)),
+        },
+        `JPL SBDB: ${body.short_name}`
+      );
+    } else {
+      const clampedProj = Math.min(
+        params.target_mass,
+        Math.max(0.0001, body.mass_earth)
+      );
+      loadScenario(
+        {
+          ...params,
+          projectile_mass: Number(clampedProj.toFixed(4)),
+        },
+        `JPL SBDB: ${body.short_name}`
+      );
+    }
+  };
 
   const activePreset = presets.find((p) => p.id === activePresetId);
   const totalInputMass = params.target_mass + params.projectile_mass;
@@ -218,29 +282,29 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 id="slider-target-mass"
                 label="Target Mass"
                 value={params.target_mass}
-                min={0.1}
+                min={0.001}
                 max={10.0}
-                step={0.05}
+                step={params.target_mass < 0.05 ? 0.001 : 0.05}
                 unit="M⊕"
-                decimals={2}
+                decimals={params.target_mass < 0.05 ? 4 : 2}
                 onChange={(v) => updateParam("target_mass", v)}
               />
               <SliderRow
                 id="slider-projectile-mass"
                 label="Projectile Mass"
                 value={params.projectile_mass}
-                min={0.01}
-                max={5.0}
-                step={0.01}
+                min={0.0001}
+                max={Math.max(0.001, params.target_mass)}
+                step={params.projectile_mass < 0.02 ? 0.0005 : 0.01}
                 unit="M⊕"
-                decimals={2}
+                decimals={params.projectile_mass < 0.02 ? 4 : 2}
                 onChange={(v) => updateParam("projectile_mass", v)}
               />
               <SliderRow
                 id="slider-velocity"
                 label="Impact Velocity"
                 value={params.impact_velocity_kms}
-                min={5.0}
+                min={1.0}
                 max={60.0}
                 step={0.5}
                 unit="km/s"
@@ -272,6 +336,24 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                 {error}
               </p>
             )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setBodyModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-3 h-10 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-colors"
+              >
+                <Globe2 className="h-3.5 w-3.5 text-[#0071E3] shrink-0" />
+                <span>Import Body</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setInverseOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-full bg-white hover:bg-black/[0.03] border border-black/[0.08] px-3 h-10 text-[12px] font-medium text-[#1D1D1F] shadow-sm transition-colors"
+              >
+                <Compass className="h-3.5 w-3.5 text-[#5856D6] shrink-0" />
+                <span>Inverse Solver</span>
+              </button>
+            </div>
             <CopyShareLinkButton params={params} className="w-full h-10" />
           </div>
         </div>
@@ -279,13 +361,21 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
         {/* 3. Right Sticky Bento Column — Fixed-Height 3D Orbital Viewport + Start/Reset Bar */}
         <div className="lg:col-span-8 lg:sticky lg:top-20 flex flex-col gap-3 lg:h-[calc(100vh-110px)] max-h-[680px]">
           <div className="flex-1 min-h-0 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14]">
-            <CollisionViewport3D
-              params={params}
-              prediction={prediction}
-              simRunId={simRunId}
-              simPhase={simPhase}
-              onPhaseChange={setSimPhase}
-            />
+            <Suspense
+              fallback={
+                <div className="flex h-full w-full items-center justify-center bg-[#0B0D14] text-[13px] text-white/60">
+                  Initializing 3D orbital viewport...
+                </div>
+              }
+            >
+              <CollisionViewport3D
+                params={params}
+                prediction={prediction}
+                simRunId={simRunId}
+                simPhase={simPhase}
+                onPhaseChange={setSimPhase}
+              />
+            </Suspense>
           </div>
 
           <div className="shrink-0 bg-[#F5F5F7] rounded-2xl px-4 py-3 border border-black/[0.06] flex flex-wrap items-center justify-between gap-3">
@@ -417,7 +507,10 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   Largest Remnant
                 </span>
                 <span className="tabular-nums font-semibold text-[#1D1D1F]">
-                  {largestMass.toFixed(3)} M⊕
+                  {largestMass < 0.01
+                    ? largestMass.toFixed(4)
+                    : largestMass.toFixed(3)}{" "}
+                  M⊕
                 </span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-[#E5E5EA]">
@@ -428,6 +521,17 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   className="h-full rounded-full bg-[#0071E3]"
                 />
               </div>
+              {prediction && (
+                <div className="flex items-center justify-between text-[11px] tabular-nums text-[#6E6E73]">
+                  <span>
+                    80% CI: {prediction.remnant_mass_ci_low.toFixed(3)}–
+                    {prediction.remnant_mass_ci_high.toFixed(3)} M⊕
+                  </span>
+                  <span>
+                    L&amp;S: {prediction.analytical_remnant_mass.toFixed(3)} M⊕
+                  </span>
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">
@@ -471,7 +575,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-black/[0.06]">
+            <div className="pt-3 border-t border-black/[0.06] space-y-3">
               <CoreEnrichmentMeter
                 ironFraction={
                   prediction?.post_impact_core_fraction ??
@@ -479,8 +583,34 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                   null
                 }
                 initialCoreFraction={params.target_core_fraction}
+                ciLow={prediction?.core_fraction_ci_low ?? null}
+                ciHigh={prediction?.core_fraction_ci_high ?? null}
                 isSuperMercury={prediction?.super_mercury_candidate ?? false}
               />
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-2xl bg-white px-3 py-2 border border-black/[0.04]">
+                  <p className="text-[11px] text-[#6E6E73]">Debris Disk</p>
+                  <p className="mt-0.5 tabular-nums text-[13px] font-semibold text-[#1D1D1F]">
+                    {prediction
+                      ? `${(prediction.debris_disk_mass_ratio * 100).toFixed(1)}%`
+                      : "—"}
+                    {prediction && (
+                      <span className="ml-1 text-[11px] font-normal text-[#6E6E73]">
+                        ({prediction.debris_disk_mass.toFixed(3)} M⊕)
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-white px-3 py-2 border border-black/[0.04]">
+                  <p className="text-[11px] text-[#6E6E73]">Volatile Retention</p>
+                  <p className="mt-0.5 tabular-nums text-[13px] font-semibold text-[#1D1D1F]">
+                    {prediction
+                      ? `${(prediction.volatile_retention_fraction * 100).toFixed(0)}%`
+                      : "—"}
+                  </p>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -540,6 +670,17 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
                     : "—"}
                 </dd>
               </div>
+
+              <div className="flex items-center justify-between rounded-2xl bg-white px-4 py-2.5 border border-black/[0.04]">
+                <dt className="text-[12px] text-[#6E6E73]">
+                  L&amp;S Disruption Ratio (Q_R / Q*_RD)
+                </dt>
+                <dd className="tabular-nums text-[14px] font-semibold text-[#1D1D1F]">
+                  {prediction
+                    ? `${prediction.analytical_energy_ratio.toFixed(2)}×`
+                    : "—"}
+                </dd>
+              </div>
             </dl>
           </div>
 
@@ -561,6 +702,21 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           </div>
         </div>
       </div>
+
+      <ExoplanetModal
+        open={bodyModalOpen}
+        onClose={() => setBodyModalOpen(false)}
+        onSelectPlanet={handleSelectExoplanet}
+        onSelectSmallBody={handleSelectSmallBody}
+      />
+
+      <InverseSolverDrawer
+        open={inverseOpen}
+        onClose={() => setInverseOpen(false)}
+        onLoadCandidate={(candidateParams, label) =>
+          loadScenario(candidateParams, label)
+        }
+      />
     </div>
   );
 }

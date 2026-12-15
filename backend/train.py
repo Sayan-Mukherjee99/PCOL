@@ -295,13 +295,56 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
     }
     overall_r2 = float(r2_score(y_reg_test, y_reg_pred, multioutput="uniform_average"))
 
+    # Train 10th and 90th percentile quantile regressors for 80% uncertainty bands
+    def _fit_quantile(target_idx: int, alpha: float) -> XGBRegressor:
+        model = XGBRegressor(
+            n_estimators=220,
+            max_depth=5,
+            learning_rate=0.06,
+            subsample=0.9,
+            colsample_bytree=0.9,
+            objective="reg:quantileerror",
+            quantile_alpha=alpha,
+            tree_method="hist",
+            random_state=RANDOM_STATE,
+            n_jobs=-1,
+        )
+        model.fit(X_train, y_reg_train[:, target_idx])
+        return model
+
+    remnant_q10 = _fit_quantile(0, 0.10)
+    remnant_q90 = _fit_quantile(0, 0.90)
+    core_q10 = _fit_quantile(3, 0.10)
+    core_q90 = _fit_quantile(3, 0.90)
+
+    rem_low_pred = remnant_q10.predict(X_test)
+    rem_high_pred = remnant_q90.predict(X_test)
+    rem_coverage = float(
+        np.mean((y_reg_test[:, 0] >= rem_low_pred) & (y_reg_test[:, 0] <= rem_high_pred))
+    )
+    core_low_pred = core_q10.predict(X_test)
+    core_high_pred = core_q90.predict(X_test)
+    core_coverage = float(
+        np.mean((y_reg_test[:, 3] >= core_low_pred) & (y_reg_test[:, 3] <= core_high_pred))
+    )
+
     classifier_path = models_dir / "regime_classifier.joblib"
     regressor_path = models_dir / "remnant_regressor.joblib"
+    quantile_path = models_dir / "quantile_regressors.joblib"
     encoder_path = models_dir / "label_encoder.joblib"
     metrics_path = models_dir / "metrics.json"
 
     joblib.dump(classifier, classifier_path)
     joblib.dump(regressor, regressor_path)
+    joblib.dump(
+        {
+            "remnant_low": remnant_q10,
+            "remnant_high": remnant_q90,
+            "core_low": core_q10,
+            "core_high": core_q90,
+        },
+        quantile_path,
+    )
     joblib.dump(label_encoder, encoder_path)
     joblib.dump(shap.TreeExplainer(classifier), models_dir / "explainer.joblib")
 
@@ -324,6 +367,10 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
             "overall_mean": round(overall_r2, 6),
             **{k: round(v, 6) for k, v in per_target_r2.items()},
         },
+        "quantile_80_coverage": {
+            "largest_remnant_mass": round(rem_coverage, 4),
+            "post_impact_core_fraction": round(core_coverage, 4),
+        },
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
     }
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
@@ -341,6 +388,7 @@ def train_and_save_models(df: pd.DataFrame, models_dir: Path = MODELS_DIR) -> di
     print(f"Overall Mean R2:     {overall_r2:.4f}")
     for name, score in per_target_r2.items():
         print(f"  R2 ({name}): {score:.4f}")
+    print(f"80% Quantile Coverage (Remnant): {rem_coverage:.3f}, (Core Z_lr): {core_coverage:.3f}")
     print(f"\nSaved artifacts to {models_dir}")
     return metrics
 

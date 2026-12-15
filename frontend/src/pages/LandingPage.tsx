@@ -1,10 +1,16 @@
+import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { ChevronRight, Cpu, Layers, Zap } from "lucide-react";
-import { HeroOrbShowcase } from "../components/three/HeroOrbShowcase";
 import { CollisionLab } from "../components/lab/CollisionLab";
 import { PhaseSpacePlot } from "../components/physics/PhaseSpacePlot";
 import { useCollisionSimulation } from "../hooks/useCollisionSimulation";
+
+const HeroOrbShowcase = lazy(() =>
+  import("../components/three/HeroOrbShowcase").then((m) => ({
+    default: m.HeroOrbShowcase,
+  }))
+);
 
 const APPLE_EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -39,7 +45,7 @@ export function LandingPage() {
           </h1>
 
           <p className="mx-auto mt-5 max-w-[660px] text-[17px] sm:text-[20px] font-normal leading-[1.45] tracking-[-0.01em] text-[#6E6E73]">
-            XGBoost surrogate models trained on 13,000+ Smoothed-Particle
+            XGBoost surrogate models trained on 20,842 Smoothed-Particle
             Hydrodynamics (SPH) supercomputer simulations predict accretion,
             grazing hit-and-run trajectories, and catastrophic disruption
             instantly.
@@ -71,7 +77,13 @@ export function LandingPage() {
           transition={{ duration: 0.8, delay: 0.12, ease: APPLE_EASE }}
           className="mt-6 sm:mt-10"
         >
-          <HeroOrbShowcase />
+          <Suspense
+            fallback={
+              <div className="mx-auto h-[320px] sm:h-[420px] max-w-[920px] rounded-3xl bg-[#F5F5F7]/60" />
+            }
+          >
+            <HeroOrbShowcase />
+          </Suspense>
         </motion.div>
       </section>
 
@@ -118,10 +130,10 @@ export function LandingPage() {
                 SPH Surrogate Modeling
               </h3>
               <p className="mt-2.5 text-[14px] leading-[1.55] text-[#6E6E73]">
-                Trained on 13,794 three-dimensional Smoothed-Particle
+                Trained on 20,842 three-dimensional Smoothed-Particle
                 Hydrodynamics simulations from Jingyao Dou et al., capturing
                 shock heating, mantle stripping, and gravitational re-accumulation
-                at 96.2% regime classification accuracy.
+                at 96.7% regime classification accuracy.
               </p>
             </div>
 

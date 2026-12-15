@@ -80,12 +80,12 @@ export function CopyShareLinkButton({
       {copied ? (
         <>
           <Check className="h-3.5 w-3.5 shrink-0" />
-          <span>Link Copied!</span>
+          <span>Copied</span>
         </>
       ) : (
         <>
           <Link2 className="h-3.5 w-3.5 shrink-0 text-[#0071E3]" />
-          <span>Copy Share Link</span>
+          <span>Copy Scenario Link</span>
         </>
       )}
     </button>

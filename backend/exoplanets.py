@@ -62,7 +62,7 @@ def fetch_nasa_exoplanets(search: str | None = None, limit: int = 250) -> Exopla
         adql = (
             "select top 1000 pl_name,hostname,pl_bmasse,pl_rade,pl_orbper,sy_dist,discoverymethod,disc_year "
             "from pscomppars "
-            "where default_flag=1 and pl_bmasse is not null and pl_bmasse > 0 and pl_bmasse <= 20 "
+            "where pl_bmasse is not null and pl_bmasse > 0 and pl_bmasse <= 20 "
             "order by pl_bmasse asc"
         )
         tap_url = f"{NASA_TAP_SYNC_URL}?query={quote(adql)}&format=json"

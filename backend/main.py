@@ -5,26 +5,39 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import joblib
-import shap
 import numpy as np
-try:
-    from .exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
-except ImportError:
-    from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
-from fastapi import FastAPI, HTTPException
+import shap
+from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
+from scipy.optimize import differential_evolution
+
+try:
+    from .exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
+    from .physics import (
+        compute_disruption_boundary_curve,
+        compute_leinhardt_stewart_metrics,
+        compute_mutual_escape_velocity,
+    )
+    from .sbdb import SbdbSearchResponse, search_sbdb_bodies
+except ImportError:
+    from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
+    from physics import (
+        compute_disruption_boundary_curve,
+        compute_leinhardt_stewart_metrics,
+        compute_mutual_escape_velocity,
+    )
+    from sbdb import SbdbSearchResponse, search_sbdb_bodies
 
 BASE_DIR = Path(__file__).resolve().parent
 MODELS_DIR = BASE_DIR / "models"
 DATASET_SOURCE = "Jingyao Dou et al. SPH Planetary Collision Dataset"
-
-EARTH_ESCAPE_VELOCITY_KMS = 11.186
 
 
 class PredictRequest(BaseModel):
@@ -43,7 +56,13 @@ class PredictRequest(BaseModel):
     initial_core_fraction: float | None = Field(default=None, ge=0.05, le=0.95)
     spin_rate: float | None = Field(default=None, ge=-1.0, le=1.0)
 
-    @field_validator("orbital_inclination_deg", "target_obliquity_deg", "projectile_obliquity_deg", "target_spin_crit", mode="before")
+    @field_validator(
+        "orbital_inclination_deg",
+        "target_obliquity_deg",
+        "projectile_obliquity_deg",
+        "target_spin_crit",
+        mode="before",
+    )
     @classmethod
     def _default_zero_angles(cls, value: Any) -> Any:
         return 0.0 if value is None else value
@@ -62,7 +81,7 @@ class FeatureAttribution(BaseModel):
 
 
 class PredictResponse(BaseModel):
-    """Predicted collision regime, remnant masses, debris fraction, composition, and 3D kinematics."""
+    """Predicted collision regime, remnant masses, uncertainty bands, analytical laws, and diagnostics."""
 
     regime: str
     regime_probabilities: dict[str, float]
@@ -79,13 +98,29 @@ class PredictResponse(BaseModel):
     gamma: float
     is_extrapolated: bool
     feature_attributions: list[FeatureAttribution]
+    # Leinhardt & Stewart (2012) analytical benchmarks
+    analytical_q_r_j_kg: float
+    analytical_q_rd_star_j_kg: float
+    analytical_energy_ratio: float
+    analytical_remnant_mass_ratio: float
+    analytical_remnant_mass: float
+    # Cambioni / Emsenhuber giant-impact estimators
+    debris_disk_mass_ratio: float
+    debris_disk_mass: float
+    volatile_retention_fraction: float
+    # 80% Quantile uncertainty intervals
+    remnant_mass_ci_low: float
+    remnant_mass_ci_high: float
+    core_fraction_ci_low: float
+    core_fraction_ci_high: float
 
 
 class PresetScenario(BaseModel):
-    """Curated astrophysical collision scenario."""
+    """Curated historical astrophysical collision scenario."""
 
     id: str
     name: str
+    short_label: str
     description: str
     target_mass: float
     projectile_mass: float
@@ -97,69 +132,163 @@ class PresetScenario(BaseModel):
     target_spin_crit: float = 0.0
     target_core_fraction: float = 0.3
     projectile_core_fraction: float = 0.3
-    initial_core_fraction: float = 0.3
-    spin_rate: float = 0.0
 
 
 class PresetsResponse(BaseModel):
-    """List of curated collision presets."""
-
     presets: list[PresetScenario]
 
 
 class HealthResponse(BaseModel):
-    """Service readiness and loaded model metrics."""
-
     status: str
     dataset_source: str
     row_count: int
     validation_metrics: dict[str, Any]
 
 
+class BatchSweepRequest(BaseModel):
+    """Vectorized 2D regime phase-map sweep over Impact Angle and Normalized Velocity."""
+
+    target_mass: float = Field(default=0.9, gt=0.0, le=50.0)
+    projectile_mass: float = Field(default=0.13, gt=0.0, le=50.0)
+    orbital_inclination_deg: float = Field(default=0.0, ge=-90.0, le=90.0)
+    target_obliquity_deg: float = Field(default=0.0, ge=0.0, le=180.0)
+    projectile_obliquity_deg: float = Field(default=0.0, ge=0.0, le=180.0)
+    target_spin_crit: float = Field(default=0.0, ge=-1.0, le=1.0)
+    target_core_fraction: float = Field(default=0.3, ge=0.05, le=0.95)
+    projectile_core_fraction: float = Field(default=0.3, ge=0.05, le=0.95)
+    angles_deg: list[float] = Field(
+        default_factory=lambda: [round(x, 2) for x in np.linspace(0.0, 89.0, 20).tolist()]
+    )
+    v_mutual_values: list[float] = Field(
+        default_factory=lambda: [round(x, 3) for x in np.linspace(0.8, 7.2, 20).tolist()]
+    )
+
+    @field_validator("angles_deg")
+    @classmethod
+    def _validate_angles(cls, v: list[float]) -> list[float]:
+        if not v or len(v) > 40:
+            raise ValueError("angles_deg must contain between 1 and 40 values.")
+        return [float(np.clip(a, 0.0, 90.0)) for a in v]
+
+    @field_validator("v_mutual_values")
+    @classmethod
+    def _validate_velocities(cls, v: list[float]) -> list[float]:
+        if not v or len(v) > 40:
+            raise ValueError("v_mutual_values must contain between 1 and 40 values.")
+        return [float(np.clip(val, 0.5, 25.0)) for val in v]
+
+
+class BatchSweepPoint(BaseModel):
+    impact_angle_deg: float
+    v_mutual: float
+    regime: str
+    confidence: float
+    largest_remnant_mass_ratio: float
+
+
+class AnalyticalCurvePoint(BaseModel):
+    impact_angle_deg: float
+    v_mutual: float
+
+
+class BatchSweepResponse(BaseModel):
+    total_points: int
+    elapsed_ms: float
+    points: list[BatchSweepPoint]
+    analytical_disruption_curve: list[AnalyticalCurvePoint]
+
+
+class InverseSolveRequest(BaseModel):
+    """Target post-impact remnant properties for reverse collision reconstruction."""
+
+    target_remnant_mass: float = Field(..., gt=0.01, le=20.0, examples=[0.055])
+    target_core_fraction: float = Field(..., ge=0.05, le=0.95, examples=[0.70])
+    preferred_regime: str | None = Field(default=None)
+    max_time_sec: float = Field(default=1.5, ge=0.3, le=1.9)
+
+
+class InverseCandidate(BaseModel):
+    rank: int
+    target_mass: float
+    projectile_mass: float
+    impact_velocity_kms: float
+    impact_angle_deg: float
+    orbital_inclination_deg: float
+    target_obliquity_deg: float
+    projectile_obliquity_deg: float
+    target_spin_crit: float
+    target_core_fraction: float
+    projectile_core_fraction: float
+    predicted_regime: str
+    predicted_remnant_mass: float
+    predicted_core_fraction: float
+    residual_error: float
+
+
+class InverseSolveResponse(BaseModel):
+    elapsed_ms: float
+    target_remnant_mass: float
+    target_core_fraction: float
+    candidates: list[InverseCandidate]
+
+
 CURATED_PRESETS: list[PresetScenario] = [
     PresetScenario(
         id="theia-impact",
-        name="Theia Impact (Moon Formation)",
-        description="Proto-Earth (0.9 M_earth) vs. Mars-sized Theia (0.13 M_earth) at 11.5 km/s and 45 deg.",
+        name="Theia → Proto-Earth",
+        short_label="Theia → Earth",
+        description="Proto-Earth (0.90 M⊕) struck obliquely by Mars-sized Theia (0.13 M⊕) at 11.5 km/s and 45°.",
         target_mass=0.9,
         projectile_mass=0.13,
         impact_velocity_kms=11.5,
         impact_angle_deg=45.0,
+        target_core_fraction=0.32,
+        projectile_core_fraction=0.30,
     ),
     PresetScenario(
         id="mercury-mantle-stripping",
-        name="Mercury Mantle Stripping",
-        description="Proto-Mercury (0.11 M_earth) struck by a 0.04 M_earth impactor at 32 km/s and 34 deg.",
+        name="Mercury Mantle Strip",
+        short_label="Mercury Strip",
+        description="Proto-Mercury (0.11 M⊕) stripped of silicate mantle by a 0.04 M⊕ impactor at 32 km/s and 34°.",
         target_mass=0.11,
         projectile_mass=0.04,
         impact_velocity_kms=32.0,
         impact_angle_deg=34.0,
+        target_core_fraction=0.35,
+        projectile_core_fraction=0.30,
     ),
     PresetScenario(
-        id="super-earth-disruption",
-        name="Super-Earth Catastrophic Disruption",
-        description="Two super-Earths (4.5 M_earth and 2.2 M_earth) colliding at 48 km/s and 12 deg.",
-        target_mass=4.5,
-        projectile_mass=2.2,
-        impact_velocity_kms=48.0,
-        impact_angle_deg=12.0,
+        id="pluto-charon-capture",
+        name="Pluto–Charon Capture",
+        short_label="Pluto–Charon",
+        description="Low-velocity grazing Kuiper embryo encounter (0.0022 M⊕ vs. 0.0003 M⊕) at 1.1 km/s and 52°.",
+        target_mass=0.0022,
+        projectile_mass=0.0003,
+        impact_velocity_kms=1.1,
+        impact_angle_deg=52.0,
+        target_core_fraction=0.30,
+        projectile_core_fraction=0.25,
     ),
     PresetScenario(
-        id="gentle-accretion",
-        name="Gentle Protoplanetary Accretion",
-        description="Early planetary embryos (0.4 M_earth and 0.15 M_earth) merging at 7.5 km/s and 22 deg.",
-        target_mass=0.4,
-        projectile_mass=0.15,
-        impact_velocity_kms=7.5,
-        impact_angle_deg=22.0,
+        id="super-earth-merger",
+        name="Super-Earth Head-On Merger",
+        short_label="Super-Earth",
+        description="Two massive terrestrial worlds (3.2 M⊕ and 1.1 M⊕) coalescing in an 8° near-head-on impact at 18.5 km/s.",
+        target_mass=3.2,
+        projectile_mass=1.1,
+        impact_velocity_kms=18.5,
+        impact_angle_deg=8.0,
+        target_core_fraction=0.30,
+        projectile_core_fraction=0.30,
     ),
 ]
 
 
 def load_artifacts(app: FastAPI) -> None:
-    """Load trained XGBoost models, LabelEncoder, and metrics.json into app.state."""
+    """Load trained XGBoost models, quantile regressors, LabelEncoder, and metrics.json."""
     classifier_path = MODELS_DIR / "regime_classifier.joblib"
     regressor_path = MODELS_DIR / "remnant_regressor.joblib"
+    quantile_path = MODELS_DIR / "quantile_regressors.joblib"
     encoder_path = MODELS_DIR / "label_encoder.joblib"
     metrics_path = MODELS_DIR / "metrics.json"
 
@@ -169,23 +298,29 @@ def load_artifacts(app: FastAPI) -> None:
 
     app.state.classifier = joblib.load(classifier_path)
     app.state.regressor = joblib.load(regressor_path)
+    app.state.quantile_regressors = (
+        joblib.load(quantile_path) if quantile_path.exists() else None
+    )
     app.state.label_encoder = joblib.load(encoder_path)
     exp_path = MODELS_DIR / "explainer.joblib"
-    app.state.explainer = joblib.load(exp_path) if exp_path.exists() else shap.TreeExplainer(app.state.classifier)
+    app.state.explainer = (
+        joblib.load(exp_path)
+        if exp_path.exists()
+        else shap.TreeExplainer(app.state.classifier)
+    )
     app.state.metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize ML models on application startup."""
     load_artifacts(app)
     yield
 
 
 app = FastAPI(
     title="Orbital Impact API",
-    description="SPH-trained ML surrogate API for predicting planetary collision regimes and remnant outcomes.",
-    version="1.0.0",
+    description="SPH-trained ML surrogate API with Leinhardt-Stewart scaling laws, quantile uncertainty, JPL SBDB, batch sweep, and inverse collision solver.",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -202,17 +337,73 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+router = APIRouter()
 
-def compute_mutual_escape_velocity(m_tar: float, m_imp: float) -> float:
-    """Compute mutual escape velocity (km/s) using Earth-like bulk density scaling R ~ M^(1/3)."""
-    return EARTH_ESCAPE_VELOCITY_KMS * math.sqrt(
-        (m_tar + m_imp) / (math.pow(m_tar, 1.0 / 3.0) + math.pow(m_imp, 1.0 / 3.0))
+FEATURE_META = [
+    ("M_tar", "Target Mass (M_tar)"),
+    ("gamma", "Mass Ratio (γ)"),
+    ("b", "Impact Parameter (b)"),
+    ("v_mutual", "Velocity Ratio (v/v_esc)"),
+    ("target_core_fraction", "Target Core (Z_tar)"),
+    ("projectile_core_fraction", "Projectile Core (Z_imp)"),
+    ("target_spin_crit", "Target Spin (ω/ω_c)"),
+    ("spin_orbit_alignment", "Spin-Orbit Alignment"),
+]
+
+
+def _compute_alignment_and_spin(
+    orbital_inclination_deg: float,
+    target_obliquity_deg: float,
+    projectile_obliquity_deg: float,
+    target_spin_crit: float,
+) -> tuple[float, float, float, float, float]:
+    inc_rad = math.radians(orbital_inclination_deg)
+    targ_obl_rad = math.radians(target_obliquity_deg)
+    proj_obl_rad = math.radians(projectile_obliquity_deg)
+    spin_orbit_alignment = float(
+        np.clip(
+            math.cos(targ_obl_rad - inc_rad)
+            * (0.85 + 0.15 * math.cos(proj_obl_rad - inc_rad)),
+            -1.0,
+            1.0,
+        )
     )
+    effective_spin = float(np.clip(target_spin_crit * spin_orbit_alignment, -1.0, 1.0))
+    return inc_rad, targ_obl_rad, proj_obl_rad, spin_orbit_alignment, effective_spin
 
 
-@app.get("/health", response_model=HealthResponse)
+def compute_attributions(
+    explainer: Any, classifier: Any, features: np.ndarray, class_idx: int
+) -> list[FeatureAttribution]:
+    active = explainer if explainer is not None else shap.TreeExplainer(classifier)
+    raw = active.shap_values(features)
+    vals = (
+        np.asarray(raw[class_idx][0], dtype=np.float64)
+        if isinstance(raw, list)
+        else (
+            np.asarray(raw, dtype=np.float64)[0, :, class_idx]
+            if np.asarray(raw).ndim == 3
+            else np.asarray(raw, dtype=np.float64)[0]
+        )
+    )
+    denom = float(np.sum(np.abs(vals[: len(FEATURE_META)])))
+    out = [
+        FeatureAttribution(
+            feature=k,
+            label=lbl,
+            contribution_pct=round((float(vals[i]) / denom) * 100.0, 2)
+            if denom > 1e-12
+            else 0.0,
+            shap_value=round(float(vals[i]), 6),
+        )
+        for i, (k, lbl) in enumerate(FEATURE_META)
+    ]
+    out.sort(key=lambda x: abs(x.contribution_pct), reverse=True)
+    return out
+
+
+@router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    """Return service status, dataset provenance, row count, and validation metrics."""
     metrics = getattr(app.state, "metrics", None)
     if metrics is None:
         raise HTTPException(status_code=503, detail="Models are not loaded.")
@@ -224,6 +415,7 @@ def health() -> HealthResponse:
         validation_metrics={
             "validation_accuracy": metrics.get("validation_accuracy"),
             "r2_scores": metrics.get("r2_scores"),
+            "quantile_80_coverage": metrics.get("quantile_80_coverage"),
             "train_row_count": metrics.get("train_row_count"),
             "validation_row_count": metrics.get("validation_row_count"),
             "regime_classes": metrics.get("regime_classes"),
@@ -233,34 +425,29 @@ def health() -> HealthResponse:
     )
 
 
-@app.get("/exoplanets", response_model=ExoplanetsResponse)
+@router.get("/presets", response_model=PresetsResponse)
+def presets() -> PresetsResponse:
+    return PresetsResponse(presets=CURATED_PRESETS)
+
+
+@router.get("/exoplanets", response_model=ExoplanetsResponse)
 def get_exoplanets(search: str | None = None, limit: int = 250) -> ExoplanetsResponse:
     return fetch_nasa_exoplanets(search=search, limit=limit)
 
 
-@app.get("/presets", response_model=PresetsResponse)
-def presets() -> PresetsResponse:
-    """Return 4 curated astrophysical collision scenarios."""
-    return PresetsResponse(presets=CURATED_PRESETS)
+@router.get("/sbdb/search", response_model=SbdbSearchResponse)
+def get_sbdb_search(
+    q: str | None = Query(default=None, max_length=64, description="Asteroid or dwarf planet name/SPK-ID"),
+) -> SbdbSearchResponse:
+    return search_sbdb_bodies(q=q)
 
 
-FEATURE_META = [("M_tar", "Target Mass (M_tar)"), ("gamma", "Mass Ratio (γ)"), ("b", "Impact Parameter (b)"), ("v_mutual", "Velocity Ratio (v/v_esc)"), ("core_fraction", "Core Fraction (Z_tar)"), ("spin_rate", "Spin Rate (Ω)")]
-
-def compute_attributions(explainer, classifier, features: np.ndarray, class_idx: int) -> list[FeatureAttribution]:
-    active = explainer if explainer is not None else shap.TreeExplainer(classifier)
-    raw = active.shap_values(features)
-    vals = np.asarray(raw[class_idx][0], dtype=np.float64) if isinstance(raw, list) else (np.asarray(raw, dtype=np.float64)[0, :, class_idx] if np.asarray(raw).ndim == 3 else np.asarray(raw, dtype=np.float64)[0])
-    denom = float(np.sum(np.abs(vals)))
-    out = [FeatureAttribution(feature=k, label=lbl, contribution_pct=round((float(vals[i]) / denom) * 100.0, 2) if denom > 1e-12 else 0.0, shap_value=round(float(vals[i]), 6)) for i, (k, lbl) in enumerate(FEATURE_META)]
-    out.sort(key=lambda x: abs(x.contribution_pct), reverse=True)
-    return out
-
-@app.post("/predict", response_model=PredictResponse)
+@router.post("/predict", response_model=PredictResponse)
 def predict(payload: PredictRequest) -> PredictResponse:
-    """Transform 3D physical, spin-orbit, and compositional inputs into SPH features."""
     classifier = getattr(app.state, "classifier", None)
     regressor = getattr(app.state, "regressor", None)
     label_encoder = getattr(app.state, "label_encoder", None)
+    quantiles = getattr(app.state, "quantile_regressors", None)
     if classifier is None or regressor is None or label_encoder is None:
         raise HTTPException(status_code=503, detail="Inference models are not initialized.")
 
@@ -271,23 +458,28 @@ def predict(payload: PredictRequest) -> PredictResponse:
     b = math.sin(math.radians(payload.impact_angle_deg))
     v_mutual = payload.impact_velocity_kms / v_esc
 
-    raw_z_targ = payload.initial_core_fraction if payload.initial_core_fraction is not None else payload.target_core_fraction
+    raw_z_targ = (
+        payload.initial_core_fraction
+        if payload.initial_core_fraction is not None
+        else payload.target_core_fraction
+    )
     z_targ = float(np.clip(raw_z_targ, 0.05, 0.95))
     z_imp = float(np.clip(payload.projectile_core_fraction, 0.05, 0.95))
-    raw_spin = payload.spin_rate if payload.spin_rate is not None else payload.target_spin_crit
+    raw_spin = (
+        payload.spin_rate
+        if payload.spin_rate is not None
+        else payload.target_spin_crit
+    )
     target_spin_crit = float(np.clip(raw_spin, -1.0, 1.0))
 
-    inc_rad = math.radians(payload.orbital_inclination_deg)
-    targ_obl_rad = math.radians(payload.target_obliquity_deg)
-    proj_obl_rad = math.radians(payload.projectile_obliquity_deg)
-    spin_orbit_alignment = float(
-        np.clip(
-            math.cos(targ_obl_rad - inc_rad) * (0.85 + 0.15 * math.cos(proj_obl_rad - inc_rad)),
-            -1.0,
-            1.0,
+    inc_rad, targ_obl_rad, _, spin_orbit_alignment, effective_spin = (
+        _compute_alignment_and_spin(
+            payload.orbital_inclination_deg,
+            payload.target_obliquity_deg,
+            payload.projectile_obliquity_deg,
+            target_spin_crit,
         )
     )
-    effective_spin = float(np.clip(target_spin_crit * spin_orbit_alignment, -1.0, 1.0))
 
     features = np.array(
         [[m_tar, gamma, b, v_mutual, z_targ, z_imp, effective_spin, spin_orbit_alignment]],
@@ -313,6 +505,38 @@ def predict(payload: PredictRequest) -> PredictResponse:
     rounded_core_fraction = round(post_impact_core_fraction, 6)
     super_mercury_candidate = rounded_core_fraction > 0.55
 
+    # Quantile 80% uncertainty bands
+    if quantiles is not None:
+        q_rem_low = max(0.0, float(quantiles["remnant_low"].predict(features)[0]))
+        q_rem_high = max(0.0, float(quantiles["remnant_high"].predict(features)[0]))
+        rem_ci_low = min(largest_remnant_mass, q_rem_low, q_rem_high)
+        rem_ci_high = max(largest_remnant_mass, q_rem_low, q_rem_high)
+
+        q_core_low = float(
+            np.clip(float(quantiles["core_low"].predict(features)[0]) + mass_weighted_z_shift, 0.0, 1.0)
+        )
+        q_core_high = float(
+            np.clip(float(quantiles["core_high"].predict(features)[0]) + mass_weighted_z_shift, 0.0, 1.0)
+        )
+        core_ci_low = min(post_impact_core_fraction, q_core_low, q_core_high)
+        core_ci_high = max(post_impact_core_fraction, q_core_low, q_core_high)
+    else:
+        rem_ci_low = max(0.0, largest_remnant_mass * 0.88)
+        rem_ci_high = largest_remnant_mass * 1.12
+        core_ci_low = max(0.0, post_impact_core_fraction - 0.06)
+        core_ci_high = min(1.0, post_impact_core_fraction + 0.06)
+
+    # Leinhardt & Stewart (2012) analytical comparison & Cambioni/Emsenhuber estimators
+    ls = compute_leinhardt_stewart_metrics(
+        m_tar,
+        m_imp,
+        payload.impact_velocity_kms,
+        payload.impact_angle_deg,
+        debris_mass_fraction=debris_mass_fraction,
+        post_impact_core_fraction=post_impact_core_fraction,
+        initial_core_fraction=z_targ,
+    )
+
     orbital_l_norm = (gamma / math.pow(1.0 + gamma, 2.0)) * b * v_mutual * math.cos(inc_rad)
     spin_l_norm = 0.35 * target_spin_crit * math.cos(targ_obl_rad - inc_rad)
     net_angular_momentum_ratio = round(float(orbital_l_norm + spin_l_norm), 6)
@@ -332,10 +556,264 @@ def predict(payload: PredictRequest) -> PredictResponse:
         largest_remnant_iron_fraction=rounded_core_fraction,
         super_mercury_candidate=super_mercury_candidate,
         net_angular_momentum_ratio=net_angular_momentum_ratio,
-        escape_velocity_kms=round(v_esc, 6),
-        v_mutual=round(v_mutual, 6),
-        impact_parameter_b=round(b, 6),
-        gamma=round(gamma, 6),
+        escape_velocity_kms=ls.v_esc_kms,
+        v_mutual=ls.v_mutual,
+        impact_parameter_b=ls.impact_parameter_b,
+        gamma=ls.gamma,
         is_extrapolated=is_extrapolated,
         feature_attributions=feature_attributions,
+        analytical_q_r_j_kg=ls.q_r_j_kg,
+        analytical_q_rd_star_j_kg=ls.q_rd_star_j_kg,
+        analytical_energy_ratio=ls.energy_ratio,
+        analytical_remnant_mass_ratio=ls.analytical_remnant_mass_ratio,
+        analytical_remnant_mass=ls.analytical_remnant_mass,
+        debris_disk_mass_ratio=ls.debris_disk_mass_ratio,
+        debris_disk_mass=ls.debris_disk_mass,
+        volatile_retention_fraction=ls.volatile_retention_fraction,
+        remnant_mass_ci_low=round(rem_ci_low, 6),
+        remnant_mass_ci_high=round(rem_ci_high, 6),
+        core_fraction_ci_low=round(core_ci_low, 6),
+        core_fraction_ci_high=round(core_ci_high, 6),
     )
+
+
+@router.post("/predict/batch", response_model=BatchSweepResponse)
+def predict_batch(payload: BatchSweepRequest) -> BatchSweepResponse:
+    """Vectorized batch inference over an (angle, v/v_esc) grid up to 400 points."""
+    classifier = getattr(app.state, "classifier", None)
+    regressor = getattr(app.state, "regressor", None)
+    label_encoder = getattr(app.state, "label_encoder", None)
+    if classifier is None or regressor is None or label_encoder is None:
+        raise HTTPException(status_code=503, detail="Inference models are not initialized.")
+
+    n_angles = len(payload.angles_deg)
+    n_vels = len(payload.v_mutual_values)
+    total_points = n_angles * n_vels
+    if total_points > 400:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Grid exceeds 400 point limit ({total_points} requested).",
+        )
+
+    t0 = time.perf_counter()
+    m_tar = float(payload.target_mass)
+    m_imp = float(payload.projectile_mass)
+    gamma = m_imp / m_tar
+    m_tot = m_tar + m_imp
+    z_targ = float(payload.target_core_fraction)
+    z_imp = float(payload.projectile_core_fraction)
+    _, _, _, spin_orbit_alignment, effective_spin = _compute_alignment_and_spin(
+        payload.orbital_inclination_deg,
+        payload.target_obliquity_deg,
+        payload.projectile_obliquity_deg,
+        payload.target_spin_crit,
+    )
+
+    angles_arr = np.repeat(np.asarray(payload.angles_deg, dtype=np.float32), n_vels)
+    v_mut_arr = np.tile(np.asarray(payload.v_mutual_values, dtype=np.float32), n_angles)
+    b_arr = np.sin(np.radians(angles_arr)).astype(np.float32)
+
+    X = np.column_stack(
+        [
+            np.full(total_points, m_tar, dtype=np.float32),
+            np.full(total_points, gamma, dtype=np.float32),
+            b_arr,
+            v_mut_arr,
+            np.full(total_points, z_targ, dtype=np.float32),
+            np.full(total_points, z_imp, dtype=np.float32),
+            np.full(total_points, effective_spin, dtype=np.float32),
+            np.full(total_points, spin_orbit_alignment, dtype=np.float32),
+        ]
+    )
+
+    probs = classifier.predict_proba(X)
+    best_indices = np.argmax(probs, axis=1)
+    confidences = probs[np.arange(total_points), best_indices]
+    regimes = label_encoder.inverse_transform(best_indices)
+
+    reg_preds = regressor.predict(X)
+    remnant_ratios = np.clip(reg_preds[:, 0] / max(1e-6, m_tot), 0.0, 1.2)
+
+    points = [
+        BatchSweepPoint(
+            impact_angle_deg=float(angles_arr[i]),
+            v_mutual=float(v_mut_arr[i]),
+            regime=str(regimes[i]),
+            confidence=round(float(confidences[i]), 4),
+            largest_remnant_mass_ratio=round(float(remnant_ratios[i]), 4),
+        )
+        for i in range(total_points)
+    ]
+
+    curve_raw = compute_disruption_boundary_curve(m_tar, m_imp, payload.angles_deg)
+    curve = [AnalyticalCurvePoint(**pt) for pt in curve_raw]
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return BatchSweepResponse(
+        total_points=total_points,
+        elapsed_ms=elapsed_ms,
+        points=points,
+        analytical_disruption_curve=curve,
+    )
+
+
+@router.post("/inverse-solve", response_model=InverseSolveResponse)
+def inverse_solve(payload: InverseSolveRequest) -> InverseSolveResponse:
+    """Reconstruct top 3 pre-collision scenarios via vectorized differential_evolution (< 2s)."""
+    classifier = getattr(app.state, "classifier", None)
+    regressor = getattr(app.state, "regressor", None)
+    label_encoder = getattr(app.state, "label_encoder", None)
+    if classifier is None or regressor is None or label_encoder is None:
+        raise HTTPException(status_code=503, detail="Inference models are not initialized.")
+
+    t_start = time.perf_counter()
+    deadline = min(1.85, float(payload.max_time_sec))
+
+    target_m = float(payload.target_remnant_mass)
+    target_z = float(payload.target_core_fraction)
+
+    # Search bounds:
+    # [m_tar, gamma (<=1), v_mutual (1..12), angle (2..78), inc (-45..45), spin (-0.8..0.8), z_targ, z_imp]
+    m_low = max(0.02, target_m * 0.45)
+    m_high = min(18.0, max(0.35, target_m * 2.8))
+    bounds = [
+        (m_low, m_high),
+        (0.05, 1.0),
+        (1.0, 11.5),
+        (2.0, 78.0),
+        (-35.0, 35.0),
+        (-0.8, 0.8),
+        (max(0.10, min(0.75, target_z * 0.65)), min(0.85, max(0.35, target_z))),
+        (0.15, 0.70),
+    ]
+
+    archive: list[tuple[float, np.ndarray, str, float, float]] = []
+
+    def _eval_batch(pop: np.ndarray) -> np.ndarray:
+        # pop shape: (n_samples, 8)
+        m_tar = pop[:, 0]
+        gamma = pop[:, 1]
+        v_mut = pop[:, 2]
+        angle = pop[:, 3]
+        inc_deg = pop[:, 4]
+        spin_crit = pop[:, 5]
+        z_tar = pop[:, 6]
+        z_imp = pop[:, 7]
+
+        b_arr = np.sin(np.radians(angle))
+        inc_rad = np.radians(inc_deg)
+        alignment = np.clip(np.cos(inc_rad) * (0.85 + 0.15 * np.cos(inc_rad)), -1.0, 1.0)
+        eff_spin = np.clip(spin_crit * alignment, -1.0, 1.0)
+
+        X = np.column_stack(
+            [m_tar, gamma, b_arr, v_mut, z_tar, z_imp, eff_spin, alignment]
+        ).astype(np.float32)
+
+        reg_preds = regressor.predict(X)
+        pred_m = np.maximum(0.0, reg_preds[:, 0])
+        base_z = np.clip(reg_preds[:, 3], 0.0, 1.0)
+        z_shift = (z_imp - z_tar) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b_arr)
+        pred_z = np.clip(base_z + z_shift, 0.0, 1.0)
+
+        rel_m_err = (pred_m - target_m) / max(0.05, target_m)
+        z_err = (pred_z - target_z) / 0.15
+        loss = (rel_m_err ** 2) + (z_err ** 2)
+
+        # Keep reconstructed impact velocities within frontend slider range (<= 60 km/s)
+        v_esc_vec = 11.186 * np.sqrt(
+            (m_tar * (1.0 + gamma))
+            / (np.cbrt(m_tar) + np.cbrt(np.maximum(1e-6, m_tar * gamma)))
+        )
+        v_imp_vec = v_mut * v_esc_vec
+        loss += np.where(v_imp_vec > 60.0, ((v_imp_vec - 60.0) / 10.0) ** 2 + 0.5, 0.0)
+
+        probs = classifier.predict_proba(X)
+        best_idx = np.argmax(probs, axis=1)
+        regimes = label_encoder.inverse_transform(best_idx)
+
+        if payload.preferred_regime:
+            for idx in range(len(loss)):
+                if str(regimes[idx]) != payload.preferred_regime:
+                    loss[idx] += 0.35
+
+        # Record top hits from every generation
+        top_k = np.argsort(loss)[:6]
+        for idx in top_k:
+            archive.append(
+                (float(loss[idx]), pop[idx].copy(), str(regimes[idx]), float(pred_m[idx]), float(pred_z[idx]))
+            )
+        return loss
+
+    def _vectorized_objective(xk: np.ndarray) -> np.ndarray:
+        # differential_evolution passes (D, N) when vectorized=True
+        pop = xk.T
+        return _eval_batch(pop)
+
+    def _stop_on_deadline(*_args: Any, **_kwargs: Any) -> bool:
+        return (time.perf_counter() - t_start) >= deadline
+
+    differential_evolution(
+        _vectorized_objective,
+        bounds=bounds,
+        maxiter=16,
+        popsize=7,
+        tol=1e-3,
+        seed=42,
+        updating="deferred",
+        vectorized=True,
+        polish=False,
+        callback=_stop_on_deadline,
+    )
+
+    # Deduplicate archive so the top 3 solutions represent distinct physical trajectories
+    archive.sort(key=lambda item: item[0])
+    selected: list[InverseCandidate] = []
+    for err, vec, regime, pred_m, pred_z in archive:
+        m_tar, gamma, v_mut, angle, inc_deg, spin_crit, z_tar, z_imp = [float(x) for x in vec]
+        m_imp = m_tar * gamma
+        v_esc = compute_mutual_escape_velocity(m_tar, m_imp)
+        v_imp = v_mut * v_esc
+
+        is_distinct = all(
+            abs(c.impact_angle_deg - angle) > 6.0
+            or abs(c.impact_velocity_kms - v_imp) > max(1.5, v_imp * 0.12)
+            or abs(c.projectile_mass - m_imp) > max(0.02, m_imp * 0.25)
+            for c in selected
+        )
+        if not is_distinct:
+            continue
+
+        selected.append(
+            InverseCandidate(
+                rank=len(selected) + 1,
+                target_mass=round(m_tar, 4),
+                projectile_mass=round(m_imp, 4),
+                impact_velocity_kms=round(v_imp, 2),
+                impact_angle_deg=round(angle, 1),
+                orbital_inclination_deg=round(inc_deg, 1),
+                target_obliquity_deg=0.0,
+                projectile_obliquity_deg=0.0,
+                target_spin_crit=round(spin_crit, 2),
+                target_core_fraction=round(z_tar, 2),
+                projectile_core_fraction=round(z_imp, 2),
+                predicted_regime=regime,
+                predicted_remnant_mass=round(pred_m, 4),
+                predicted_core_fraction=round(pred_z, 4),
+                residual_error=round(math.sqrt(err), 4),
+            )
+        )
+        if len(selected) >= 3:
+            break
+
+    elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    return InverseSolveResponse(
+        elapsed_ms=elapsed_ms,
+        target_remnant_mass=target_m,
+        target_core_fraction=target_z,
+        candidates=selected,
+    )
+
+
+# Mount endpoints cleanly at both root ("/predict") and "/api" ("/api/predict")
+app.include_router(router)
+app.include_router(router, prefix="/api")
