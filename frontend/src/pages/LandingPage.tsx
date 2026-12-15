@@ -90,7 +90,7 @@ export function LandingPage() {
       {/* Embedded Interactive Collision Lab */}
       <section
         id="collision-lab"
-        className="mx-auto max-w-[1160px] px-5 sm:px-8 py-14 sm:py-20"
+        className="mx-auto max-w-[1160px] px-5 sm:px-8 py-8 sm:py-10"
       >
         <CollisionLab sim={sim} />
       </section>

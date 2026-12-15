@@ -16,9 +16,9 @@ import { AdvancedAnglesSection } from "./AdvancedAnglesSection";
 import { CoreEnrichmentMeter } from "./CoreEnrichmentMeter";
 import { CopyShareLinkButton } from "./CopyShareLinkButton";
 import { InverseSolverDrawer } from "./InverseSolverDrawer";
+import { ScenarioSelectorBar } from "./ScenarioSelectorBar";
 import { ExoplanetModal } from "../ExoplanetModal";
 import type { CollisionSimulationController } from "../../hooks/useCollisionSimulation";
-import { getPresetShortLabel } from "../../lib/presets";
 import type { ExoplanetRecord, SbdbBodyRecord } from "../../types/api";
 
 const CollisionViewport3D = lazy(() =>
@@ -233,7 +233,6 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     }
   };
 
-  const activePreset = presets.find((p) => p.id === activePresetId);
   const totalInputMass = params.target_mass + params.projectile_mass;
   const largestMass = prediction?.largest_remnant_mass ?? 0;
   const secondMass = prediction?.second_remnant_mass ?? 0;
@@ -280,95 +279,51 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
   );
 
   return (
-    <div className="space-y-6">
-      {/* Section Header */}
+    <div className="space-y-4">
+      {/* Compact Section Header for 13" Above-the-Fold Rhythm */}
       <div className="text-center">
-        <p className="text-[12px] font-semibold uppercase tracking-[0.06em] text-[#0071E3]">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#0071E3]">
           Interactive Collision Lab
         </p>
-        <h2 className="mt-2 text-[34px] sm:text-[44px] font-semibold leading-[1.08] tracking-[-0.03em] text-[#1D1D1F]">
+        <h2 className="mt-1 text-[28px] sm:text-[36px] font-semibold leading-[1.08] tracking-[-0.03em] text-[#1D1D1F]">
           Configure an impact. Watch physics unfold.
         </h2>
-        <p className="mx-auto mt-3 max-w-[600px] text-[16px] leading-[1.5] text-[#6E6E73]">
-          Choose a canonical giant-impact preset or tune the planetary masses,
-          velocity, and obliquity to run live XGBoost surrogate inference.
+        <p className="mx-auto mt-1.5 max-w-[600px] text-[14px] sm:text-[15px] leading-[1.45] text-[#6E6E73]">
+          Choose a canonical giant-impact scenario or tune orbital mass,
+          velocity, and obliquity for live XGBoost surrogate inference.
         </p>
       </div>
 
-      {/* 1. Segmented Preset Control */}
-      <div className="flex flex-col items-center gap-2.5">
-        <div
-          role="tablist"
-          aria-label="Astrophysical collision presets"
-          className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 bg-[#F5F5F7] p-1.5 rounded-2xl sm:rounded-full border border-black/[0.06] shadow-[inset_0_1px_2px_rgba(0,0,0,0.03)]"
-        >
-          {presets.length > 0 ? (
-            presets.map((preset) => {
-              const isActive = preset.id === activePresetId;
-              const shortLabel = getPresetShortLabel(preset);
-              return (
-                <button
-                  key={preset.id}
-                  role="tab"
-                  type="button"
-                  aria-selected={isActive}
-                  title={preset.name}
-                  onClick={() => selectPreset(preset)}
-                  className={`relative whitespace-nowrap rounded-full px-3.5 sm:px-4 py-1.5 text-[12px] sm:text-[13px] font-medium transition-colors ${
-                    isActive
-                      ? "text-[#1D1D1F]"
-                      : "text-[#6E6E73] hover:text-[#1D1D1F]"
-                  }`}
-                >
-                  {isActive && (
-                    <motion.span
-                      layoutId="collisionLabPresetPill"
-                      transition={{ type: "spring", stiffness: 450, damping: 34 }}
-                      className="absolute inset-0 rounded-full bg-white shadow-sm ring-1 ring-black/[0.05]"
-                    />
-                  )}
-                  <span className="relative z-10">{shortLabel}</span>
-                </button>
-              );
-            })
-          ) : (
-            <span className="px-4 py-1.5 text-[12px] text-[#6E6E73]">
-              Loading presets...
-            </span>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-center gap-2 text-center">
-          <p className="text-[13px] text-[#6E6E73]">
-            {activePreset
-              ? activePreset.description
-              : "Custom parameter configuration — click Start Simulation to compute outcome."}
-          </p>
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-[#1D1D1F]">
-            <span>
-              γ = {(params.projectile_mass / Math.max(1e-6, params.target_mass)).toFixed(2)}
-            </span>
-            <span className="text-[#D2D2D7]">|</span>
-            <span>θ = {params.impact_angle_deg.toFixed(0)}°</span>
-          </div>
-        </div>
-      </div>
+      {/* 1. Upgraded Astrophysical Scenario Selector & Live Physics Briefing */}
+      <ScenarioSelectorBar
+        presets={presets}
+        activePresetId={activePresetId}
+        params={params}
+        prediction={prediction}
+        onSelectPreset={selectPreset}
+      />
 
       {/* Main Bento Grid: Left Controls (4 cols) + Sticky Right 3D Viewport & Controls (8 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* 2. Left Bento Card — Impact Parameters */}
-        <div className="lg:col-span-4 bg-[#F5F5F7] rounded-3xl p-6 border border-black/[0.06] flex flex-col justify-between">
+        <div className="lg:col-span-4 bg-[#F5F5F7] rounded-3xl p-5 border border-black/[0.06] flex flex-col justify-between">
           <div>
-            <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center justify-between mb-4">
               <div>
-                <h3 className="text-[18px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
+                <h3 className="text-[17px] font-semibold tracking-[-0.02em] text-[#1D1D1F]">
                   Impact Parameters
                 </h3>
                 <p className="text-[12px] text-[#6E6E73]">
                   Pre-collision orbital state
                 </p>
               </div>
-              <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-medium text-[#6E6E73] border border-black/[0.06]">
+              <span
+                className={`rounded-full px-2.5 py-1 text-[11px] font-medium border transition-colors ${
+                  activePresetId === "custom"
+                    ? "bg-[#0071E3]/10 text-[#0071E3] border-[#0071E3]/25 font-semibold"
+                    : "bg-white text-[#6E6E73] border-black/[0.06]"
+                }`}
+              >
                 {activePresetId === "custom" ? "Custom" : "Preset"}
               </span>
             </div>
@@ -460,7 +415,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
         </div>
 
         {/* 3. Right Sticky Bento Column — Fixed-Height 3D Orbital Viewport + Start/Reset Bar */}
-        <div className="lg:col-span-8 lg:sticky lg:top-20 flex flex-col gap-3 lg:h-[calc(100vh-110px)] max-h-[680px]">
+        <div className="lg:col-span-8 lg:sticky lg:top-16 flex flex-col gap-2.5 lg:h-[calc(100vh-235px)] lg:min-h-[420px] lg:max-h-[580px]">
           <div className="flex-1 min-h-0 rounded-3xl overflow-hidden border border-black/[0.08] bg-[#0B0D14]">
             <Suspense
               fallback={
