@@ -153,6 +153,7 @@ export interface BatchSweepPoint {
   regime: string;
   confidence: number;
   largest_remnant_mass_ratio: number;
+  uncertainty_ci_halfwidth?: number;
 }
 
 export interface AnalyticalCurvePoint {

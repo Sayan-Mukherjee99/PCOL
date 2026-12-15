@@ -49,10 +49,12 @@ def test_predict_quantile_intervals_and_conservation() -> None:
     )
     res = predict(req)
 
+    m_tot = req.target_mass + req.projectile_mass
     assert res.regime in {"Perfect Merger", "Partial Accretion", "Hit-and-Run", "Catastrophic Disruption"}
     assert pytest.approx(sum(res.regime_probabilities.values()), abs=1e-2) == 1.0
-    assert res.remnant_mass_ci_low <= res.largest_remnant_mass <= res.remnant_mass_ci_high
-    assert res.core_fraction_ci_low <= res.post_impact_core_fraction <= res.core_fraction_ci_high
+    assert 0.0 <= res.largest_remnant_mass <= m_tot
+    assert 0.0 <= res.remnant_mass_ci_low <= res.largest_remnant_mass <= res.remnant_mass_ci_high <= m_tot
+    assert 0.0 <= res.core_fraction_ci_low <= res.post_impact_core_fraction <= res.core_fraction_ci_high <= 1.0
     assert 0.0 <= res.debris_mass_fraction <= 1.0
     assert 0.0 <= res.volatile_retention_fraction <= 1.0
     assert res.debris_disk_mass_ratio >= 0.0
@@ -84,6 +86,8 @@ def test_batch_sweep_limits_and_outputs() -> None:
     sweep_res = predict_batch(sweep_req)
     assert sweep_res.total_points == 16
     assert len(sweep_res.points) == 16
+    assert all(0.0 <= pt.largest_remnant_mass_ratio <= 1.0 for pt in sweep_res.points)
+    assert all(0.0 <= pt.uncertainty_ci_halfwidth <= 0.5 for pt in sweep_res.points)
     assert len(sweep_res.analytical_disruption_curve) == 4
     assert sweep_res.elapsed_ms >= 0.0
 

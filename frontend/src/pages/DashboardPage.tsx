@@ -598,6 +598,27 @@ export function DashboardPage() {
               params={params}
               prediction={prediction}
               compact
+              onSelectPhasePoint={(angleDeg, velocityKms) =>
+                loadScenario(
+                  {
+                    ...params,
+                    impact_angle_deg: angleDeg,
+                    impact_velocity_kms: velocityKms,
+                  },
+                  "Phase Map Point"
+                )
+              }
+              onLoadPointInLab={(angleDeg, velocityKms) =>
+                reloadParamsAndSimulate(
+                  {
+                    ...params,
+                    impact_angle_deg: angleDeg,
+                    impact_velocity_kms: velocityKms,
+                  },
+                  "Phase Map Sweep",
+                  null
+                )
+              }
             />
 
             <div className="rounded-2xl bg-white border border-black/[0.06] p-3.5 space-y-3">

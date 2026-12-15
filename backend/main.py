@@ -187,6 +187,7 @@ class BatchSweepPoint(BaseModel):
     regime: str
     confidence: float
     largest_remnant_mass_ratio: float
+    uncertainty_ci_halfwidth: float = 0.0
 
 
 class AnalyticalCurvePoint(BaseModel):
@@ -529,9 +530,12 @@ def predict(payload: PredictRequest) -> PredictResponse:
         for label, prob in zip(label_encoder.classes_, class_probs)
     }
 
+    m_tot = m_tar + m_imp
     reg_pred = regressor.predict(features)[0]
-    largest_remnant_mass = max(0.0, float(reg_pred[0]))
-    second_remnant_mass = max(0.0, float(reg_pred[1]))
+    largest_remnant_mass = float(np.clip(reg_pred[0], 0.0, m_tot))
+    second_remnant_mass = float(
+        np.clip(reg_pred[1], 0.0, max(0.0, m_tot - largest_remnant_mass))
+    )
     debris_mass_fraction = float(np.clip(reg_pred[2], 0.0, 1.0))
 
     base_z_lr = float(np.clip(reg_pred[3], 0.0, 1.0)) if len(reg_pred) >= 4 else z_targ
@@ -542,10 +546,10 @@ def predict(payload: PredictRequest) -> PredictResponse:
 
     # Quantile 80% uncertainty bands
     if quantiles is not None:
-        q_rem_low = max(0.0, float(quantiles["remnant_low"].predict(features)[0]))
-        q_rem_high = max(0.0, float(quantiles["remnant_high"].predict(features)[0]))
+        q_rem_low = float(np.clip(quantiles["remnant_low"].predict(features)[0], 0.0, m_tot))
+        q_rem_high = float(np.clip(quantiles["remnant_high"].predict(features)[0], 0.0, m_tot))
         rem_ci_low = min(largest_remnant_mass, q_rem_low, q_rem_high)
-        rem_ci_high = max(largest_remnant_mass, q_rem_low, q_rem_high)
+        rem_ci_high = min(m_tot, max(largest_remnant_mass, q_rem_low, q_rem_high))
 
         q_core_low = float(
             np.clip(float(quantiles["core_low"].predict(features)[0]) + mass_weighted_z_shift, 0.0, 1.0)
@@ -557,7 +561,7 @@ def predict(payload: PredictRequest) -> PredictResponse:
         core_ci_high = max(post_impact_core_fraction, q_core_low, q_core_high)
     else:
         rem_ci_low = max(0.0, largest_remnant_mass * 0.88)
-        rem_ci_high = largest_remnant_mass * 1.12
+        rem_ci_high = min(m_tot, largest_remnant_mass * 1.12)
         core_ci_low = max(0.0, post_impact_core_fraction - 0.06)
         core_ci_high = min(1.0, post_impact_core_fraction + 0.06)
 
@@ -667,7 +671,15 @@ def predict_batch(payload: BatchSweepRequest) -> BatchSweepResponse:
     regimes = label_encoder.inverse_transform(best_indices)
 
     reg_preds = regressor.predict(X)
-    remnant_ratios = np.clip(reg_preds[:, 0] / max(1e-6, m_tot), 0.0, 1.2)
+    remnant_ratios = np.clip(reg_preds[:, 0] / max(1e-6, m_tot), 0.0, 1.0)
+
+    quantiles = getattr(app.state, "quantile_regressors", None)
+    if quantiles is not None:
+        q_low = np.clip(quantiles["remnant_low"].predict(X) / max(1e-6, m_tot), 0.0, 1.0)
+        q_high = np.clip(quantiles["remnant_high"].predict(X) / max(1e-6, m_tot), 0.0, 1.0)
+        ci_halfwidths = np.clip(0.5 * np.abs(q_high - q_low), 0.0, 0.5)
+    else:
+        ci_halfwidths = np.clip((1.0 - confidences) * 0.25, 0.0, 0.5)
 
     points = [
         BatchSweepPoint(
@@ -676,6 +688,7 @@ def predict_batch(payload: BatchSweepRequest) -> BatchSweepResponse:
             regime=str(regimes[i]),
             confidence=round(float(confidences[i]), 4),
             largest_remnant_mass_ratio=round(float(remnant_ratios[i]), 4),
+            uncertainty_ci_halfwidth=round(float(ci_halfwidths[i]), 4),
         )
         for i in range(total_points)
     ]

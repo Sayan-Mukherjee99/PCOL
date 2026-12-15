@@ -117,7 +117,32 @@ export function LandingPage() {
 
           {/* Responsive SVG Collision Regime Phase Plot */}
           <div className="rounded-3xl bg-white p-6 sm:p-8 shadow-sm border border-black/[0.05]">
-            <PhaseSpacePlot params={sim.params} prediction={sim.prediction} />
+            <PhaseSpacePlot
+              params={sim.params}
+              prediction={sim.prediction}
+              onSelectPhasePoint={(angleDeg, velocityKms) =>
+                sim.loadScenario(
+                  {
+                    ...sim.params,
+                    impact_angle_deg: angleDeg,
+                    impact_velocity_kms: velocityKms,
+                  },
+                  "Phase Map Point"
+                )
+              }
+              onLoadPointInLab={(angleDeg, velocityKms) => {
+                sim.reloadParamsAndSimulate(
+                  {
+                    ...sim.params,
+                    impact_angle_deg: angleDeg,
+                    impact_velocity_kms: velocityKms,
+                  },
+                  "Phase Map Sweep",
+                  null
+                );
+                scrollToLab();
+              }}
+            />
           </div>
 
           {/* 3-Column White Bento Grid */}
