@@ -64,7 +64,18 @@ const CAMERA_PRESETS: {
   },
 ];
 
-const SIM_TOTAL_DURATION = 5.2;
+// Normalized timeline stage boundaries: 0 -> 0.45 Approach, 0.45 -> 0.55 Impact Flash, 0.55 -> 1.0 Outcome
+const STAGE_APPROACH_END = 0.45;
+const STAGE_FLASH_END = 0.55;
+const DEBRIS_COUNT = 220;
+
+function safeNormalize(vec: THREE.Vector3, fallback: THREE.Vector3): THREE.Vector3 {
+  const lenSq = vec.lengthSq();
+  if (!Number.isFinite(lenSq) || lenSq < 1e-8) {
+    return vec.copy(fallback).normalize();
+  }
+  return vec.divideScalar(Math.sqrt(lenSq));
+}
 
 class ViewportErrorBoundary extends Component<
   { children: ReactNode },
@@ -124,7 +135,6 @@ function createRockyMoltenTextures(
     bCtx.fillStyle = "#808080";
     bCtx.fillRect(0, 0, width, height);
 
-    // Continental / silicate crustal relief
     for (let i = 0; i < 48; i++) {
       const x = (i * 151 + 47) % width;
       const y = (i * 89 + 29) % height;
@@ -146,7 +156,6 @@ function createRockyMoltenTextures(
       bCtx.fill();
     }
 
-    // Impact crater basins with raised rims
     for (let i = 0; i < 85; i++) {
       const x = (i * 113 + 31) % width;
       const y = (i * 67 + 19) % height;
@@ -167,7 +176,6 @@ function createRockyMoltenTextures(
       bCtx.stroke();
     }
 
-    // Multi-layered tectonic magma fissures
     for (let i = 0; i < 24; i++) {
       const startX = (i * 163) % width;
       const startY = 34 + ((i * 53) % (height - 68));
@@ -202,7 +210,6 @@ function createRockyMoltenTextures(
       aCtx.stroke();
       bCtx.stroke();
 
-      // Hot inner core filament along the fissure
       eCtx.globalAlpha = 1.0;
       eCtx.strokeStyle = "#FFE4A3";
       eCtx.lineWidth = 0.9;
@@ -276,20 +283,23 @@ function AtmosphereRim({
   );
 }
 
-const DEBRIS_COUNT = 220;
+interface PlaybackControlRefs {
+  isPlayingRef: MutableRefObject<boolean>;
+  isPausedRef: MutableRefObject<boolean>;
+  progressRef: MutableRefObject<number>;
+  speedRef: MutableRefObject<number>;
+  phaseRef: MutableRefObject<SimulationPhase>;
+  scrubberRef: MutableRefObject<HTMLInputElement | null>;
+}
 
 interface SceneProps extends CollisionViewport3DProps {
   replayNonce: number;
   cutaway: boolean;
   showPlaneGrid: boolean;
-  playbackSpeed: number;
-  isPaused: boolean;
-  scrubTime: number | null;
   cameraPreset: CameraPresetId;
   cameraRequestNonce: number;
   onCameraUserDrag: () => void;
-  onTimelineProgress: (progress: number) => void;
-  elapsedRefOut: MutableRefObject<number>;
+  playbackRefs: PlaybackControlRefs;
 }
 
 function CollisionScene({
@@ -299,19 +309,19 @@ function CollisionScene({
   replayNonce,
   cutaway,
   showPlaneGrid,
-  playbackSpeed,
-  isPaused,
-  scrubTime,
   cameraPreset,
   cameraRequestNonce,
   onCameraUserDrag,
-  onTimelineProgress,
   onPhaseChange,
-  elapsedRefOut,
+  playbackRefs,
 }: SceneProps) {
   const { camera, size } = useThree();
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const hasFramedRef = useRef(false);
+
+  // Store callback in ref so React render churn never triggers scene resets
+  const onPhaseChangeRef = useRef(onPhaseChange);
+  onPhaseChangeRef.current = onPhaseChange;
 
   const cameraGoalRef = useRef<{
     active: boolean;
@@ -376,7 +386,7 @@ function CollisionScene({
     const serverCore =
       prediction?.post_impact_core_fraction ??
       prediction?.largest_remnant_iron_fraction;
-    if (serverCore !== undefined) {
+    if (serverCore !== undefined && Number.isFinite(serverCore)) {
       return THREE.MathUtils.clamp(serverCore, 0.05, 0.98);
     }
     if (!prediction) return initialCoreFraction;
@@ -403,17 +413,29 @@ function CollisionScene({
   );
 
   const rTarget = useMemo(
-    () => THREE.MathUtils.clamp(0.56 * Math.cbrt(params.target_mass), 0.22, 1.2),
+    () =>
+      THREE.MathUtils.clamp(
+        0.56 * Math.cbrt(Math.max(1e-4, params.target_mass)),
+        0.22,
+        1.2
+      ),
     [params.target_mass]
   );
   const rProjectile = useMemo(
     () =>
-      THREE.MathUtils.clamp(0.56 * Math.cbrt(params.projectile_mass), 0.12, 0.94),
+      THREE.MathUtils.clamp(
+        0.56 * Math.cbrt(Math.max(1e-5, params.projectile_mass)),
+        0.12,
+        0.94
+      ),
     [params.projectile_mass]
   );
 
   const impactAngleRad = useMemo(
-    () => THREE.MathUtils.degToRad(params.impact_angle_deg),
+    () =>
+      THREE.MathUtils.degToRad(
+        THREE.MathUtils.clamp(params.impact_angle_deg ?? 45, 0, 89.5)
+      ),
     [params.impact_angle_deg]
   );
   const inclinationRad = useMemo(
@@ -429,36 +451,66 @@ function CollisionScene({
     [params.projectile_obliquity_deg]
   );
 
+  // Target shifts gently toward barycenter during approach while projectile curves inward
+  const massRatioWeight = useMemo(() => {
+    const tot = Math.max(1e-5, params.target_mass + params.projectile_mass);
+    return THREE.MathUtils.clamp(params.projectile_mass / tot, 0.02, 0.45);
+  }, [params.target_mass, params.projectile_mass]);
+
+  const targetStartPos = useMemo(() => new THREE.Vector3(0.35, 0, 0), []);
+
   const contactY = useMemo(
-    () => Math.sin(impactAngleRad) * (rTarget + rProjectile) * 0.9,
+    () => Math.sin(impactAngleRad) * (rTarget + rProjectile) * 0.85,
     [impactAngleRad, rTarget, rProjectile]
   );
 
+  const targetContactCenter = useMemo(
+    () => new THREE.Vector3(0.35 - massRatioWeight * 0.55, -contactY * 0.14, 0),
+    [massRatioWeight, contactY]
+  );
+
   const contactPos = useMemo(
-    () => new THREE.Vector3(-(rTarget * 0.42), contactY, 0),
-    [rTarget, contactY]
+    () =>
+      new THREE.Vector3(
+        targetContactCenter.x - rTarget * 0.62,
+        targetContactCenter.y + contactY,
+        0
+      ),
+    [targetContactCenter, rTarget, contactY]
   );
 
   const startPos = useMemo(() => {
-    const dy = contactY * 0.45 + 0.2;
+    const dy = contactY * 0.45 + 0.25;
     const dz = 0.35;
     const tiltedY = dy * Math.cos(inclinationRad) - dz * Math.sin(inclinationRad);
     const tiltedZ = dy * Math.sin(inclinationRad) + dz * Math.cos(inclinationRad);
-    return new THREE.Vector3(-4.9, contactY + tiltedY, tiltedZ);
-  }, [contactY, inclinationRad]);
+    return new THREE.Vector3(-4.95, contactPos.y + tiltedY, tiltedZ);
+  }, [contactPos.y, contactY, inclinationRad]);
 
   const approachCurve = useMemo(() => {
-    const midDy = contactY * 0.24 + 0.14;
+    const midDy = contactY * 0.22 + 0.14;
     const midDz = 0.16;
     const mid = new THREE.Vector3(
       (startPos.x + contactPos.x) * 0.5,
-      contactY +
+      contactPos.y +
         midDy * Math.cos(inclinationRad) -
         midDz * Math.sin(inclinationRad),
       midDy * Math.sin(inclinationRad) + midDz * Math.cos(inclinationRad)
     );
     return new THREE.QuadraticBezierCurve3(startPos, mid, contactPos);
   }, [startPos, contactPos, contactY, inclinationRad]);
+
+  const hitRunExitDir = useMemo(() => {
+    const tangent = new THREE.Vector3().subVectors(contactPos, startPos);
+    safeNormalize(tangent, new THREE.Vector3(1, 0, 0));
+    const deflectY = Math.max(0.2, Math.sin(impactAngleRad) * 0.72);
+    const dir = new THREE.Vector3(
+      Math.max(0.45, tangent.x),
+      tangent.y * 0.5 + deflectY * Math.cos(inclinationRad),
+      deflectY * Math.sin(inclinationRad) - 0.12
+    );
+    return safeNormalize(dir, new THREE.Vector3(1, 0.25, 0));
+  }, [contactPos, startPos, impactAngleRad, inclinationRad]);
 
   const trajectoryPoints = useMemo(
     () =>
@@ -468,79 +520,99 @@ function CollisionScene({
     [approachCurve]
   );
 
-  const debrisSeeds = useMemo(() => {
-    const dummy: Array<{
+  // Precomputed deterministic particle directions/speeds/sizes in mutable ref-backed seeds
+  const particlesRef = useRef<
+    Array<{
+      dir: THREE.Vector3;
+      speed: number;
+      size: number;
+      trailOffset: number;
+    }>
+  >([]);
+
+  if (particlesRef.current.length === 0) {
+    const arr: Array<{
       dir: THREE.Vector3;
       speed: number;
       size: number;
       trailOffset: number;
     }> = [];
+    const fallback = new THREE.Vector3(1, 0, 0);
     for (let i = 0; i < DEBRIS_COUNT; i++) {
       const phi = ((i * 137.508) % 360) * (Math.PI / 180);
       const cosTheta = 1 - ((i + 0.5) / DEBRIS_COUNT) * 2;
       const sinTheta = Math.sqrt(Math.max(0, 1 - cosTheta * cosTheta));
-      const dir = new THREE.Vector3(
-        sinTheta * Math.cos(phi),
-        sinTheta * Math.sin(phi),
-        cosTheta
-      ).normalize();
-      dummy.push({
+      const dir = safeNormalize(
+        new THREE.Vector3(
+          sinTheta * Math.cos(phi),
+          sinTheta * Math.sin(phi),
+          cosTheta
+        ),
+        fallback
+      );
+      arr.push({
         dir,
-        speed: 1.4 + ((i * 19) % 28) * 0.14,
-        size: 0.024 + ((i * 7) % 10) * 0.005,
+        speed: 1.8 + ((i * 19) % 28) * 0.16,
+        size: 0.025 + ((i * 7) % 10) * 0.005,
         trailOffset: (i / DEBRIS_COUNT) * 1.15,
       });
     }
-    return dummy;
-  }, []);
+    particlesRef.current = arr;
+  }
 
   const dummyObj = useMemo(() => new THREE.Object3D(), []);
-  const hudReportCounterRef = useRef(0);
-
-  const animStateRef = useRef<{
-    active: boolean;
-    elapsed: number;
-    contactTriggered: boolean;
-  }>({
-    active: false,
-    elapsed: 0,
-    contactTriggered: false,
+  const velocitiesRef = useRef({
+    approachRate: 0.24,
+    postRate: 0.19,
   });
+  velocitiesRef.current.approachRate = THREE.MathUtils.clamp(
+    0.18 + (params.impact_velocity_kms - 5) * 0.0035,
+    0.16,
+    0.34
+  );
 
+  // ONLY reset when simRunId or replayNonce explicitly changes
   useEffect(() => {
+    const {
+      isPlayingRef,
+      isPausedRef,
+      progressRef,
+      phaseRef,
+      scrubberRef,
+    } = playbackRefs;
+
     if (simRunId > 0 || replayNonce > 0) {
-      animStateRef.current = {
-        active: true,
-        elapsed: 0,
-        contactTriggered: false,
-      };
-      elapsedRefOut.current = 0;
-      onTimelineProgress(0);
+      isPlayingRef.current = true;
+      isPausedRef.current = false;
+      progressRef.current = 0;
+      phaseRef.current = "approaching";
     } else {
-      animStateRef.current = {
-        active: false,
-        elapsed: 0,
-        contactTriggered: false,
-      };
-      elapsedRefOut.current = 0;
-      onTimelineProgress(0);
+      isPlayingRef.current = false;
+      isPausedRef.current = false;
+      progressRef.current = 0;
+      phaseRef.current = "idle";
+      if (debrisRef.current) {
+        for (let i = 0; i < DEBRIS_COUNT; i++) {
+          dummyObj.position.set(0, 0, 0);
+          dummyObj.scale.setScalar(0.0001);
+          dummyObj.updateMatrix();
+          debrisRef.current.setMatrixAt(i, dummyObj.matrix);
+        }
+        debrisRef.current.instanceMatrix.needsUpdate = true;
+        debrisRef.current.visible = false;
+      }
     }
-  }, [simRunId, replayNonce, elapsedRefOut, onTimelineProgress]);
 
-  // Apply explicit timeline scrubber time when scrubbing
-  useEffect(() => {
-    if (scrubTime === null) return;
-    animStateRef.current.active = true;
-    animStateRef.current.elapsed = scrubTime;
-    elapsedRefOut.current = scrubTime;
-  }, [scrubTime, elapsedRefOut]);
+    if (scrubberRef.current) {
+      scrubberRef.current.value = "0";
+    }
+  }, [simRunId, replayNonce, playbackRefs, dummyObj]);
 
   const regime = prediction?.regime ?? "Partial Accretion";
 
   useFrame((clockState, delta) => {
     const dt = Math.min(delta, 0.05);
 
-    // Smooth camera preset lerp transition
     if (cameraGoalRef.current.active) {
       const lerpAlpha = 1 - Math.exp(-dt * 5.2);
       camera.position.lerp(cameraGoalRef.current.pos, lerpAlpha);
@@ -553,26 +625,54 @@ function CollisionScene({
       }
     }
 
-    const state = animStateRef.current;
     const target = targetRef.current;
     const projectile = projectileRef.current;
     const shockwave = shockwaveRef.current;
     const ring = accretionRingRef.current;
     const debris = debrisRef.current;
-
     if (!target || !projectile) return;
 
-    const approachDuration = THREE.MathUtils.clamp(
-      1.35 - (params.impact_velocity_kms - 5) * 0.011,
-      0.65,
-      1.35
-    );
+    const {
+      isPlayingRef,
+      isPausedRef,
+      progressRef,
+      speedRef,
+      phaseRef,
+      scrubberRef,
+    } = playbackRefs;
 
-    const effectiveElapsed = scrubTime !== null ? scrubTime : state.elapsed;
-    const isActive = state.active || scrubTime !== null;
-    const isPostImpact = isActive && effectiveElapsed >= approachDuration;
+    // Advance single progress ref when actively playing and unpaused
+    if (isPlayingRef.current && !isPausedRef.current) {
+      const stageRate =
+        progressRef.current < STAGE_APPROACH_END
+          ? velocitiesRef.current.approachRate * 1.45
+          : velocitiesRef.current.postRate;
+      progressRef.current = Math.min(
+        1,
+        progressRef.current + dt * stageRate * speedRef.current
+      );
+      if (scrubberRef.current) {
+        scrubberRef.current.value = String(
+          Math.round(progressRef.current * 100)
+        );
+      }
+    }
 
-    // Reticle pulse & tracer pulse along trajectory pre-impact
+    const progress = progressRef.current;
+    const isActive = isPlayingRef.current;
+    const isPostImpact = isActive && progress >= STAGE_APPROACH_END;
+
+    // Sync simulation phase label once at stage boundaries without restarting animation
+    if (isActive) {
+      const desiredPhase: SimulationPhase =
+        progress >= STAGE_APPROACH_END ? "post_impact" : "approaching";
+      if (phaseRef.current !== desiredPhase) {
+        phaseRef.current = desiredPhase;
+        onPhaseChangeRef.current(desiredPhase);
+      }
+    }
+
+    // Impact-point target reticle & pre-impact trajectory tracer
     if (reticleOuterRef.current && reticleInnerRef.current) {
       const showReticle = !isPostImpact;
       reticleOuterRef.current.visible = showReticle;
@@ -594,6 +694,7 @@ function CollisionScene({
       }
     }
 
+    // Smooth iron core ratio scaling
     const desiredCoreFrac = isPostImpact
       ? postImpactCoreFraction
       : initialCoreFraction;
@@ -622,24 +723,24 @@ function CollisionScene({
       projectileCoreRef.current.rotation.y += dt * 0.3;
     }
 
+    // Axial rotation driven by target_spin_crit
     const targetSpinSpeed = 0.15 + (params.target_spin_crit ?? 0) * 2.5;
     if (targetSpinRef.current) {
-      if (cutaway) {
-        targetSpinRef.current.rotation.y = 0;
-      } else {
-        targetSpinRef.current.rotation.y += dt * targetSpinSpeed * (isPaused ? 0.15 : 1);
-      }
+      targetSpinRef.current.rotation.y = cutaway
+        ? 0
+        : targetSpinRef.current.rotation.y +
+          dt * targetSpinSpeed * (isPausedRef.current ? 0.12 : 1);
     }
     if (projectileSpinRef.current) {
-      if (cutaway) {
-        projectileSpinRef.current.rotation.y = 0;
-      } else {
-        projectileSpinRef.current.rotation.y += dt * 0.28 * (isPaused ? 0.15 : 1);
-      }
+      projectileSpinRef.current.rotation.y = cutaway
+        ? 0
+        : projectileSpinRef.current.rotation.y +
+          dt * 0.28 * (isPausedRef.current ? 0.12 : 1);
     }
 
+    // Idle pre-collision framing
     if (!isActive) {
-      target.position.set(0, 0, 0);
+      target.position.copy(targetStartPos);
       target.scale.setScalar(rTarget);
       target.visible = true;
 
@@ -655,31 +756,17 @@ function CollisionScene({
       return;
     }
 
-    if (scrubTime === null && !isPaused) {
-      state.elapsed = Math.min(SIM_TOTAL_DURATION, state.elapsed + dt * playbackSpeed);
-      elapsedRefOut.current = state.elapsed;
-      hudReportCounterRef.current += 1;
-      if (hudReportCounterRef.current % 3 === 0) {
-        onTimelineProgress(
-          THREE.MathUtils.clamp(state.elapsed / SIM_TOTAL_DURATION, 0, 1)
-        );
-      }
-    }
+    // STAGE 1: Approach (0% -> 45%)
+    if (progress < STAGE_APPROACH_END) {
+      const u = THREE.MathUtils.clamp(progress / STAGE_APPROACH_END, 0, 1);
+      // Gravitational acceleration curve toward contact
+      const curvedU = u * u * 0.72 + u * 0.28;
 
-    const tNow = scrubTime !== null ? scrubTime : state.elapsed;
-
-    if (tNow < approachDuration) {
-      if (state.contactTriggered) {
-        state.contactTriggered = false;
-        onPhaseChange("approaching");
-      }
-      const u = tNow / approachDuration;
-      const curvedU = u * u * 0.85 + u * 0.15;
       projectile.position.copy(approachCurve.getPoint(curvedU));
       projectile.scale.setScalar(rProjectile);
       projectile.visible = true;
 
-      target.position.set(0, 0, 0);
+      target.position.lerpVectors(targetStartPos, targetContactCenter, curvedU);
       target.scale.setScalar(rTarget);
       target.visible = true;
 
@@ -691,44 +778,51 @@ function CollisionScene({
       return;
     }
 
-    if (!state.contactTriggered) {
-      state.contactTriggered = true;
-      onPhaseChange("post_impact");
-    }
+    // Normalized post-contact progress (0 -> 1 across 45% -> 100%)
+    const postNorm = THREE.MathUtils.clamp(
+      (progress - STAGE_APPROACH_END) / (1 - STAGE_APPROACH_END),
+      0,
+      1
+    );
+    // Stage 2 flash window (45% -> 55% => flashNorm 0 -> 1)
+    const flashNorm = THREE.MathUtils.clamp(
+      (progress - STAGE_APPROACH_END) / (STAGE_FLASH_END - STAGE_APPROACH_END),
+      0,
+      1
+    );
 
-    const postT = tNow - approachDuration;
-
+    // STAGE 2: Impact Flash & Shockwave Ring (45% -> 55%+)
     if (shockwave) {
-      if (postT < 0.85) {
+      if (postNorm < 0.45) {
+        const waveT = postNorm / 0.45;
         shockwave.visible = true;
         shockwave.position.copy(contactPos);
-        const s = 0.3 + postT * 3.8;
-        shockwave.scale.setScalar(s);
+        shockwave.scale.setScalar(0.35 + waveT * 3.4);
         const mat = shockwave.material as THREE.MeshBasicMaterial;
-        mat.opacity = Math.max(0, (1 - postT / 0.85) * 0.65);
+        mat.opacity = Math.max(0, (1 - waveT) * 0.78);
       } else {
         shockwave.visible = false;
       }
     }
 
+    const seeds = particlesRef.current;
+
+    // STAGE 3: Outcome Trajectory (55% -> 100%, initiated cleanly at contact)
     if (regime === "Perfect Merger" || regime === "Partial Accretion") {
-      const coalesceProgress = Math.min(1, postT / 0.55);
+      const coalesceProgress = Math.min(1, flashNorm * 0.8 + postNorm * 0.35);
       const mergedRadius = Math.cbrt(
         Math.pow(rTarget, 3) +
           Math.pow(rProjectile, 3) * (regime === "Perfect Merger" ? 1.0 : 0.72)
       );
-      const currentTargetScale = THREE.MathUtils.lerp(
-        rTarget,
-        mergedRadius,
-        coalesceProgress
-      );
 
       target.position.set(
-        THREE.MathUtils.lerp(0, 0.18, coalesceProgress),
-        THREE.MathUtils.lerp(0, contactY * 0.18, coalesceProgress),
+        THREE.MathUtils.lerp(targetContactCenter.x, targetContactCenter.x + 0.14, postNorm),
+        THREE.MathUtils.lerp(targetContactCenter.y, targetContactCenter.y + contactY * 0.14, postNorm),
         0
       );
-      target.scale.setScalar(currentTargetScale);
+      target.scale.setScalar(
+        THREE.MathUtils.lerp(rTarget, mergedRadius, coalesceProgress)
+      );
       target.visible = true;
 
       if (coalesceProgress < 1) {
@@ -738,15 +832,18 @@ function CollisionScene({
           target.position,
           coalesceProgress
         );
-        projectile.scale.setScalar(rProjectile * (1 - coalesceProgress * 0.85));
+        projectile.scale.setScalar(
+          Math.max(0.02, rProjectile * (1 - coalesceProgress * 0.88))
+        );
       } else {
         projectile.visible = false;
       }
 
       if (targetMatRef.current) {
+        const peak = progress < STAGE_FLASH_END ? 2.6 : 2.3;
         targetMatRef.current.emissiveIntensity = Math.max(
           0.48,
-          2.4 * Math.exp(-postT * 0.65)
+          peak * Math.exp(-postNorm * 2.1)
         );
       }
 
@@ -757,8 +854,8 @@ function CollisionScene({
         if (hasDisk) {
           ring.visible = true;
           ring.position.copy(target.position);
-          ring.rotation.z = postT * 0.4;
-          const ringScale = mergedRadius * 1.45 * Math.min(1, postT / 0.6);
+          ring.rotation.z = postNorm * 1.4;
+          const ringScale = mergedRadius * 1.48 * Math.min(1, postNorm * 3.2);
           ring.scale.setScalar(Math.max(0.01, ringScale));
         } else {
           ring.visible = false;
@@ -770,9 +867,9 @@ function CollisionScene({
           debris.visible = true;
           const diskDensity = Math.min(
             1,
-            0.35 + (prediction?.debris_disk_mass_ratio ?? 0.02) * 14
+            0.38 + (prediction?.debris_disk_mass_ratio ?? 0.02) * 14
           );
-          const activeCount = Math.max(40, Math.round(DEBRIS_COUNT * diskDensity));
+          const activeCount = Math.max(48, Math.round(DEBRIS_COUNT * diskDensity));
           for (let i = 0; i < DEBRIS_COUNT; i++) {
             if (i >= activeCount) {
               dummyObj.scale.setScalar(0.0001);
@@ -780,12 +877,15 @@ function CollisionScene({
               debris.setMatrixAt(i, dummyObj.matrix);
               continue;
             }
-            const seed = debrisSeeds[i];
-            const angle = postT * (1.2 + (i % 5) * 0.15) + i;
-            const orbitR = mergedRadius * (1.42 + (i % 11) * 0.075);
+            const seed = seeds[i];
+            const angle = postNorm * (4.2 + (i % 5) * 0.45) + i;
+            const burstLift = (1 - Math.min(1, postNorm * 2.5)) * 0.45;
+            const orbitR =
+              mergedRadius * (1.38 + (i % 11) * 0.075) +
+              burstLift * seed.dir.x * 0.3;
             dummyObj.position.set(
               target.position.x + Math.cos(angle) * orbitR,
-              target.position.y + seed.dir.y * 0.12,
+              target.position.y + seed.dir.y * (0.12 + burstLift * 0.35),
               Math.sin(angle) * orbitR
             );
             dummyObj.scale.setScalar(seed.size * 0.85);
@@ -798,37 +898,34 @@ function CollisionScene({
         }
       }
     } else if (regime === "Hit-and-Run") {
-      const travel = postT * (1.35 + params.impact_velocity_kms * 0.025);
-      const deflectY = Math.max(0.18, Math.sin(impactAngleRad) * 0.65);
-      const inclinedY = deflectY * Math.cos(inclinationRad);
-      const inclinedZ = deflectY * Math.sin(inclinationRad);
+      const travel = postNorm * (4.8 + params.impact_velocity_kms * 0.045);
 
       projectile.visible = true;
       projectile.position.set(
-        contactPos.x + travel * 1.55,
-        contactPos.y + travel * inclinedY * 0.72,
-        travel * (inclinedZ * 0.72 - 0.15)
+        contactPos.x + hitRunExitDir.x * travel,
+        contactPos.y + hitRunExitDir.y * travel,
+        contactPos.z + hitRunExitDir.z * travel
       );
       projectile.scale.setScalar(rProjectile * 0.92);
 
       target.visible = true;
       target.position.set(
-        travel * 0.35,
-        -travel * inclinedY * 0.25,
-        -travel * inclinedZ * 0.25 + travel * 0.08
+        targetContactCenter.x + hitRunExitDir.x * travel * 0.22,
+        targetContactCenter.y - hitRunExitDir.y * travel * 0.18,
+        targetContactCenter.z - hitRunExitDir.z * travel * 0.18
       );
       target.scale.setScalar(rTarget * 0.97);
 
       if (targetMatRef.current) {
         targetMatRef.current.emissiveIntensity = Math.max(
           0.38,
-          1.6 * Math.exp(-postT * 0.8)
+          1.8 * Math.exp(-postNorm * 2.2)
         );
       }
       if (projectileMatRef.current) {
         projectileMatRef.current.emissiveIntensity = Math.max(
           0.38,
-          1.9 * Math.exp(-postT * 0.7)
+          2.1 * Math.exp(-postNorm * 1.9)
         );
       }
       if (ring) ring.visible = false;
@@ -836,16 +933,21 @@ function CollisionScene({
       if (debris) {
         debris.visible = true;
         for (let i = 0; i < DEBRIS_COUNT; i++) {
-          const seed = debrisSeeds[i];
+          const seed = seeds[i];
           const wakeT = Math.max(0, travel - seed.trailOffset * 1.8);
+          const spread = Math.min(1.6, postNorm * 3.0);
           dummyObj.position.set(
-            contactPos.x + wakeT * 1.15 + seed.dir.x * 0.18 * Math.min(2, postT),
+            contactPos.x +
+              hitRunExitDir.x * wakeT * 0.75 +
+              seed.dir.x * 0.22 * spread,
             contactPos.y +
-              wakeT * deflectY * 0.45 +
-              seed.dir.y * 0.16 * Math.min(2, postT),
-            seed.dir.z * 0.18 * Math.min(2, postT)
+              hitRunExitDir.y * wakeT * 0.65 +
+              seed.dir.y * 0.18 * spread,
+            contactPos.z +
+              hitRunExitDir.z * wakeT * 0.65 +
+              seed.dir.z * 0.2 * spread
           );
-          const fade = Math.max(0.01, 1 - postT * 0.16);
+          const fade = Math.max(0.08, 1 - postNorm * 0.6);
           dummyObj.scale.setScalar(seed.size * fade);
           dummyObj.updateMatrix();
           debris.setMatrixAt(i, dummyObj.matrix);
@@ -853,37 +955,40 @@ function CollisionScene({
         debris.instanceMatrix.needsUpdate = true;
       }
     } else {
-      const shatterFade = Math.max(0, 1 - postT / 0.22);
+      // Catastrophic Disruption: both bodies fragment into expanding instanced debris clouds
+      const shatterFade = Math.max(0, 1 - flashNorm * 1.15);
       target.visible = true;
+      target.position.copy(targetContactCenter);
       target.scale.setScalar(
-        Math.max(rTarget * 0.24, rTarget * shatterFade + rTarget * 0.24)
+        Math.max(rTarget * 0.22, rTarget * shatterFade + rTarget * 0.22)
       );
-      projectile.visible = postT < 0.18;
+      projectile.visible = flashNorm < 0.85;
       if (projectile.visible) {
-        projectile.scale.setScalar(rProjectile * shatterFade);
+        projectile.position.lerpVectors(contactPos, targetContactCenter, flashNorm);
+        projectile.scale.setScalar(Math.max(0.02, rProjectile * shatterFade));
       }
 
       if (targetMatRef.current) {
         targetMatRef.current.emissiveIntensity = Math.max(
           0.95,
-          3.0 * Math.exp(-postT * 0.5)
+          3.2 * Math.exp(-postNorm * 1.6)
         );
       }
       if (ring) ring.visible = false;
 
       if (debris) {
         debris.visible = true;
-        const speedBoost = 0.85 + params.impact_velocity_kms * 0.022;
+        const speedBoost = 1.15 + params.impact_velocity_kms * 0.025;
         for (let i = 0; i < DEBRIS_COUNT; i++) {
-          const seed = debrisSeeds[i];
-          const dist = postT * seed.speed * speedBoost;
+          const seed = seeds[i];
+          const dist = postNorm * seed.speed * speedBoost * 1.85;
           dummyObj.position.set(
-            contactPos.x * 0.5 + seed.dir.x * dist + postT * 0.55,
-            contactPos.y * 0.5 + seed.dir.y * dist,
+            contactPos.x * 0.45 + seed.dir.x * dist + postNorm * 0.8,
+            contactPos.y * 0.45 + seed.dir.y * dist,
             seed.dir.z * dist
           );
-          dummyObj.rotation.set(postT * 2.1, postT * 1.5, i);
-          const scaleFactor = Math.max(0.15, 1.35 - postT * 0.12);
+          dummyObj.rotation.set(postNorm * 6.5, postNorm * 4.5, i);
+          const scaleFactor = Math.max(0.2, 1.38 - postNorm * 0.45);
           dummyObj.scale.setScalar(seed.size * scaleFactor);
           dummyObj.updateMatrix();
           debris.setMatrixAt(i, dummyObj.matrix);
@@ -906,14 +1011,12 @@ function CollisionScene({
         speed={0.35}
       />
 
-      {/* Studio Lighting: solar key + cool back-rim + soft hemisphere fill */}
       <ambientLight intensity={0.38} />
       <hemisphereLight args={["#93C5FD", "#1F2937", 0.45]} />
       <directionalLight position={[7, 8, 6]} intensity={2.6} color="#FFF6EC" />
       <directionalLight position={[-7, -3, -5]} intensity={1.15} color="#38BDF8" />
       <pointLight position={[0, 0.5, 2.5]} intensity={0.7} color="#FF7A2F" />
 
-      {/* Toggleable Equatorial / Orbital Reference Plane Grid */}
       {showPlaneGrid && (
         <group position={[-1.4, 0, 0]} rotation={[inclinationRad, 0, 0]}>
           <gridHelper
@@ -981,7 +1084,7 @@ function CollisionScene({
       </group>
 
       {/* Target Planet */}
-      <group ref={targetRef} position={[0, 0, 0]}>
+      <group ref={targetRef} position={targetStartPos}>
         <group rotation={[0, 0, targetObliquityRad]}>
           <mesh>
             <cylinderGeometry args={[0.022, 0.022, 2.75, 16]} />
@@ -1246,22 +1349,48 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
   const [cutaway, setCutaway] = useState(false);
   const [showPlaneGrid, setShowPlaneGrid] = useState(true);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
-  const [isPaused, setIsPaused] = useState(false);
-  const [timelineProgress, setTimelineProgress] = useState(0);
-  const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [isPausedUi, setIsPausedUi] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPresetId>("free");
   const [cameraRequestNonce, setCameraRequestNonce] = useState(0);
-  const elapsedRefOut = useRef(0);
+
+  // All mutable animation loop state stays exclusively in refs to prevent per-frame React re-renders
+  const isPlayingRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const progressRef = useRef(0);
+  const speedRef = useRef(1);
+  const phaseRef = useRef<SimulationPhase>("idle");
+  const scrubberRef = useRef<HTMLInputElement | null>(null);
+
+  const playbackRefs = useMemo<PlaybackControlRefs>(
+    () => ({
+      isPlayingRef,
+      isPausedRef,
+      progressRef,
+      speedRef,
+      phaseRef,
+      scrubberRef,
+    }),
+    []
+  );
 
   const regime = props.prediction?.regime ?? "Analyzing";
   const dotClass = REGIME_DOT_COLOR[regime] ?? "bg-[#0071E3]";
 
   useEffect(() => {
-    setScrubTime(null);
-    setIsPaused(false);
+    speedRef.current = playbackSpeed;
+  }, [playbackSpeed]);
+
+  useEffect(() => {
+    setIsPausedUi(false);
+    isPausedRef.current = false;
     if (props.simRunId === 0) {
       setReplayNonce(0);
-      setTimelineProgress(0);
+      progressRef.current = 0;
+      isPlayingRef.current = false;
+      phaseRef.current = "idle";
+      if (scrubberRef.current) {
+        scrubberRef.current.value = "0";
+      }
     }
   }, [props.simRunId]);
 
@@ -1292,9 +1421,21 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
   };
 
   const handleReplay = () => {
-    setScrubTime(null);
-    setIsPaused(false);
+    isPausedRef.current = false;
+    setIsPausedUi(false);
+    progressRef.current = 0;
+    isPlayingRef.current = true;
     setReplayNonce((n) => n + 1);
+  };
+
+  const handleTogglePlayPause = () => {
+    if (!isPlayingRef.current || progressRef.current >= 0.999) {
+      handleReplay();
+      return;
+    }
+    const nextPaused = !isPausedRef.current;
+    isPausedRef.current = nextPaused;
+    setIsPausedUi(nextPaused);
   };
 
   return (
@@ -1310,18 +1451,10 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
             replayNonce={replayNonce}
             cutaway={cutaway}
             showPlaneGrid={showPlaneGrid}
-            playbackSpeed={playbackSpeed}
-            isPaused={isPaused}
-            scrubTime={scrubTime}
             cameraPreset={cameraPreset}
             cameraRequestNonce={cameraRequestNonce}
             onCameraUserDrag={() => setCameraPreset("free")}
-            onTimelineProgress={(p) => {
-              if (scrubTime === null) {
-                setTimelineProgress(p);
-              }
-            }}
-            elapsedRefOut={elapsedRefOut}
+            playbackRefs={playbackRefs}
           />
         </Canvas>
       </ViewportErrorBoundary>
@@ -1414,22 +1547,14 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
 
       {/* Bottom Controls Row: Timeline Scrubber & Speed (Bottom-Left) + Camera Presets (Bottom-Right) */}
       <div className="pointer-events-none absolute bottom-3 inset-x-3 sm:bottom-3.5 sm:inset-x-3.5 flex flex-wrap items-end justify-between gap-2">
-        {/* Timeline Scrubber & Speed Toggle */}
         <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-white/10 backdrop-blur-md border border-white/15 px-2.5 py-1 text-[11px] text-white">
           <button
             type="button"
-            onClick={() => {
-              if (props.simRunId === 0 && scrubTime === null) {
-                handleReplay();
-                return;
-              }
-              setScrubTime(null);
-              setIsPaused((p) => !p);
-            }}
-            aria-label={isPaused ? "Resume playback" : "Pause playback"}
+            onClick={handleTogglePlayPause}
+            aria-label={isPausedUi ? "Resume playback" : "Pause playback"}
             className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/15 hover:bg-white/25 transition-colors"
           >
-            {isPaused || (props.simRunId === 0 && scrubTime === null) ? (
+            {isPausedUi || props.simRunId === 0 ? (
               <Play className="h-2.5 w-2.5 fill-current" />
             ) : (
               <Pause className="h-2.5 w-2.5 fill-current" />
@@ -1437,20 +1562,20 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
           </button>
 
           <input
+            ref={scrubberRef}
             type="range"
             aria-label="Simulation timeline scrubber"
             min={0}
             max={100}
             step={1}
-            value={Math.round(timelineProgress * 100)}
+            defaultValue={0}
             onChange={(e) => {
               const frac = parseFloat(e.target.value) / 100;
-              setTimelineProgress(frac);
-              setScrubTime(frac * SIM_TOTAL_DURATION);
-              setIsPaused(true);
+              isPlayingRef.current = true;
+              isPausedRef.current = true;
+              progressRef.current = THREE.MathUtils.clamp(frac, 0, 1);
+              setIsPausedUi(true);
             }}
-            onMouseUp={() => setScrubTime(null)}
-            onTouchEnd={() => setScrubTime(null)}
             className="h-1 w-16 sm:w-24 cursor-pointer accent-[#38BDF8]"
           />
 
