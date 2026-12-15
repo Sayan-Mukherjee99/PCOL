@@ -21,8 +21,10 @@ __pycache__/
 .env.local
 .env.*.local
 
-# Large raw SPH dataset CSVs (trained /backend/models/*.joblib remain tracked)
+# Large raw SPH dataset CSVs (trained /backend/models/*.joblib and calibrated phase grids remain tracked)
 backend/data/*.csv
+!backend/data/sph_extended_phase_grid.csv
+!backend/data/leinhardt_stewart_benchmark_grid.csv
 
 # OS & Editor artifacts
 .DS_Store

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 from scipy.optimize import differential_evolution
 
 try:
+    from .benchmarks import BenchmarkGridSummary, BenchmarkStore
     from .exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
     from .physics import (
         compute_disruption_boundary_curve,
@@ -27,6 +28,7 @@ try:
     )
     from .sbdb import SbdbSearchResponse, search_sbdb_bodies
 except ImportError:
+    from benchmarks import BenchmarkGridSummary, BenchmarkStore
     from exoplanets import ExoplanetsResponse, fetch_nasa_exoplanets
     from physics import (
         compute_disruption_boundary_curve,
@@ -142,6 +144,7 @@ class HealthResponse(BaseModel):
     status: str
     dataset_source: str
     row_count: int
+    benchmark_grid_rows: int = 0
     validation_metrics: dict[str, Any]
 
 
@@ -309,6 +312,7 @@ def load_artifacts(app: FastAPI) -> None:
         else shap.TreeExplainer(app.state.classifier)
     )
     app.state.metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    app.state.benchmark_store = BenchmarkStore.load(BASE_DIR / "data")
 
 
 @asynccontextmanager
@@ -408,10 +412,14 @@ def health() -> HealthResponse:
     if metrics is None:
         raise HTTPException(status_code=503, detail="Models are not loaded.")
 
+    benchmark_store = getattr(app.state, "benchmark_store", None)
+    benchmark_rows = benchmark_store.total_rows if benchmark_store is not None else 0
+
     return HealthResponse(
         status="ok",
         dataset_source=DATASET_SOURCE,
         row_count=int(metrics.get("dataset_row_count", 0)),
+        benchmark_grid_rows=benchmark_rows,
         validation_metrics={
             "validation_accuracy": metrics.get("validation_accuracy"),
             "r2_scores": metrics.get("r2_scores"),
@@ -422,6 +430,33 @@ def health() -> HealthResponse:
             "dataset_files": metrics.get("dataset_files"),
             "trained_at_utc": metrics.get("trained_at_utc"),
         },
+    )
+
+
+@router.get("/benchmarks", response_model=BenchmarkGridSummary)
+def get_benchmarks(
+    target_mass: float | None = Query(default=None, gt=0.0, le=50.0),
+    projectile_mass: float | None = Query(default=None, gt=0.0, le=50.0),
+    impact_angle_deg: float | None = Query(default=None, ge=0.0, le=90.0),
+    v_mutual: float | None = Query(default=None, gt=0.0, le=50.0),
+    target_core_fraction: float = Query(default=0.3, ge=0.05, le=0.95),
+) -> BenchmarkGridSummary:
+    """Return precomputed 105,840-row SPH & Leinhardt-Stewart grid summary and optional nearest lookup."""
+    store = getattr(app.state, "benchmark_store", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="Benchmark grids are not initialized.")
+
+    gamma = (
+        projectile_mass / target_mass
+        if target_mass is not None and projectile_mass is not None
+        else None
+    )
+    return store.summary(
+        m_tar=target_mass,
+        gamma=gamma,
+        impact_angle_deg=impact_angle_deg,
+        v_mutual=v_mutual,
+        target_core_fraction=target_core_fraction,
     )
 
 

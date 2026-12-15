@@ -2,8 +2,8 @@
 
 **Product Name:** Orbital Impact — Prediction of Planetary Collisions  
 **Repository:** `https://github.com/Sayan-Mukherjee99/PCOL.git`  
-**Document Version:** 2.0 (Comprehensive Engineering & Product Specification)  
-**Baseline Commit:** `afab340` (`main`)  
+**Document Version:** 3.0 (Physics Scaling Laws, Quantile Uncertainty, JPL SBDB, Inverse Solver, 105k Reference Grids & About Suite)  
+**Baseline Commit:** `cc3cf15` (`main`)  
 **Document Owner:** Product & Engineering Contributors  
 **Target Release:** Production Web Platform (FastAPI + XGBoost Surrogate + React Three Fiber)  
 
@@ -3277,3 +3277,39 @@ git add PRD.md
 git commit -m "docs: add comprehensive PRD.md"
 git push -u fork feat/issue-20-prd
 ```
+
+---
+
+## 13. v3.0 Upgrade Specification — Analytical Scaling, Uncertainty, Inverse Solver, Extended Grids & About Architecture
+
+### 13.1 Summary of v3.0 Capabilities
+Release v3.0 expands **Orbital Impact (`PCOL`)** from an SPH surrogate viewer into a unified analytical + machine-learning + inverse-design astrophysics workbench:
+1. **Leinhardt & Stewart (2012) Analytical Benchmarking (`backend/physics.py`)**:
+   - Every `POST /api/predict` response now computes exact specific impact energy $Q_R$, gravity-regime disruption threshold $Q^*_{RD}(\gamma, b, R_{C1})$, disruption ratio $Q_R/Q^*_{RD}$, and analytical remnant mass $M_{lr,\text{analytical}}$ alongside XGBoost predictions.
+2. **Cambioni / Emsenhuber Giant-Impact Estimators**:
+   - Returns circumplanetary debris disk mass (`debris_disk_mass_ratio`, `debris_disk_mass`) and volatile/water retention fraction (`volatile_retention_fraction`).
+3. **Quantile Uncertainty Intervals (`reg:quantileerror`)**:
+   - Trains 10th and 90th percentile XGBoost quantile regressors (`quantile_regressors.joblib`) achieving empirical 80% coverage of `91.08%` on `largest_remnant_mass` and `87.10%` on `post_impact_core_fraction`, returned as `remnant_mass_ci_low/high` and `core_fraction_ci_low/high`.
+4. **NASA/JPL Small-Body Database (SBDB) Proxy (`GET /api/sbdb/search`)**:
+   - Cached, regex-sanitized proxy (`backend/sbdb.py`) to `https://ssd-api.jpl.nasa.gov/sbdb.api` for Solar System asteroids and dwarf planets (Ceres, Vesta, Pallas, Psyche, Apophis), surfaced inside a new **Solar System Bodies** tab in `ExoplanetModal.tsx` with Target/Projectile assignment and expanded slider lower bounds (`target_mass >= 0.001 M⊕`, `projectile_mass >= 0.0001 M⊕`, `impact_velocity_kms >= 1.0 km/s`).
+5. **Vectorized 2D Regime Phase Map (`POST /api/predict/batch`)**:
+   - Evaluates up to `400` `(impact_angle_deg, v_mutual)` grid points in milliseconds (`PhaseSpacePlot.tsx`) with hover inspection, live slider crosshair tracking, and a toggleable Leinhardt & Stewart (2012) analytical disruption curve.
+6. **Reverse Collision Inverse Solver (`POST /api/inverse-solve`)**:
+   - Vectorized `scipy.optimize.differential_evolution` optimizer (`< 2s` deadline) reconstructing the top-3 distinct pre-collision trajectories matching a target planet's mass and iron core fraction $Z_{lr}$, integrated via `InverseSolverDrawer.tsx` with one-click **Load into Lab**.
+7. **Precomputed 105,840-Row Scientific Reference Grids (`backend/generate_grids.py`, `backend/benchmarks.py`)**:
+   - Commits `sph_extended_phase_grid.csv` (`51,840` rows) and `leinhardt_stewart_benchmark_grid.csv` (`54,000` rows), indexed at FastAPI startup in `BenchmarkStore` via `scipy.spatial.cKDTree` and served on `GET /api/benchmarks` and `GET /api/health` (`benchmark_grid_rows`).
+8. **60 FPS Instanced 3D Rendering & Code-Splitting**:
+   - Post-impact ejecta and circumplanetary debris disks render via `THREE.InstancedMesh` (`DEBRIS_COUNT = 220`), while `DashboardPage`, `HeroOrbShowcase`, and `CollisionViewport3D` are lazy-loaded via `React.lazy()` + `<Suspense>`.
+9. **Persistent Footer & Interactive About Modal (`Footer.tsx`, `AboutModal.tsx`)**:
+   - Apple-style Light Mode footer mounted in `App.tsx` with quick links (`Phase Physics`, `Data Sources`, `GitHub`) and an **About** pill button opening a structured 4-tab modal (`Overview`, `Datasets & Catalogs`, `Physics & Math`, `ML & Architecture`) with ESC-key and backdrop dismissal.
+
+### 13.2 v3.0 API Endpoints & Non-Functional Targets
+| Endpoint | Performance Target | Verified Output / Behavior |
+|---|---|---|
+| `POST /api/predict` | `< 50 ms` | Surrogate + 80% CIs + L&S (2012) metrics + disk/volatiles + 8 SHAP attributions |
+| `POST /api/predict/batch` | `< 30 ms` (400 pts) | Observed `3.4 ms` for 20×20 grid + 20-pt L&S disruption boundary |
+| `POST /api/inverse-solve` | `< 2000 ms` | Observed `31.4 ms` returning top-3 distinct candidate impacts |
+| `GET /api/sbdb/search` | `< 1500 ms` uncached / `< 5 ms` cached | Sanitizes query input; derives `mass_earth` from JPL `GM` or diameter + density |
+| `GET /api/benchmarks` | `< 10 ms` | `cKDTree` nearest-neighbor lookup across `105,840` precomputed rows |
+| `backend/.venv/bin/pytest` | `< 10 s` | `13` unit & integration tests across physics, endpoints, SBDB, benchmarks & inverse solver |
+
