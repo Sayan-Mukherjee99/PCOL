@@ -187,11 +187,22 @@ backend/.venv/bin/uvicorn main:app --reload --port 8000 --app-dir backend
 
 **Windows (PowerShell):**
 
+On Windows 10/11, bare `python` may invoke the Microsoft Store App Execution Alias (`%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe`) and fail with *"Python was not found"* (exit code `9009`). Use the Windows Python Launcher (`py -3`) or run the bundled startup script (`.\start-dev.ps1`) so `python`, `pip`, `uvicorn`, and `pytest` always use the isolated `backend\.venv` interpreter:
+
 ```powershell
-python -m venv backend\.venv
-backend\.venv\Scripts\pip install -r backend\requirements.txt
-backend\.venv\Scripts\uvicorn main:app --reload --port 8000 --app-dir backend
+# Recommended: validate environment, start both servers, and verify /api/health
+.\start-dev.ps1 -InstallMissing
+
+# Check prerequisites and interpreter isolation without starting servers
+.\start-dev.ps1 -CheckOnly
+
+# Manual setup with py launcher (avoids the Microsoft Store alias)
+py -3 -m venv backend\.venv
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+backend\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000 --app-dir backend
 ```
+
+> **Windows Troubleshooting:** If `where.exe python` shows `WindowsApps\python.exe` before your real Python installation, either use `.\start-dev.ps1` / `py -3` and explicit `backend\.venv\Scripts\python.exe -m ...` commands, or turn off `python.exe` / `python3.exe` under **Windows Settings -> Apps -> Advanced app settings -> App execution aliases**. Never delete or alter system PATH entries unnecessarily.
 
 The FastAPI server listens on `http://localhost:8000` (interactive OpenAPI docs at `http://localhost:8000/docs`).
 
@@ -231,6 +242,9 @@ backend/.venv/bin/pytest
 
 # Frontend TypeScript check & production build (matches CI)
 cd frontend && npx tsc --noEmit && npm run build
+
+# Playwright end-to-end suite (installs Chromium once via: cd frontend && npx playwright install chromium)
+cd frontend && npx tsc --noEmit -p e2e/tsconfig.json && npm run test:e2e
 ```
 
 ### 5. Docker (Backend)

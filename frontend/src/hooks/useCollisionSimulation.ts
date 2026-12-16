@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchHealth, fetchPresets, predictCollision } from "../lib/api";
+import {
+  ApiError,
+  type ConnectionStatus,
+  fetchHealth,
+  fetchPresets,
+  predictCollision,
+  subscribeApiActivity,
+} from "../lib/api";
 import {
   DEFAULT_COMPLEX_ANGLES,
   findMatchingPresetId,
@@ -78,7 +85,15 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     initialQueryRef.current.params
   );
   const [prediction, setPrediction] = useState<PredictResponse | null>(null);
+  const [predictionParams, setPredictionParams] = useState<PredictRequest | null>(
+    null
+  );
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [connectionStatus, setConnectionStatus] =
+    useState<ConnectionStatus>("connecting");
+  const [connectionMessage, setConnectionMessage] = useState<string | null>(
+    null
+  );
   const [isPredicting, setIsPredicting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -88,12 +103,18 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
 
   const animFrameRef = useRef<number | null>(null);
   const predictAbortRef = useRef<AbortController | null>(null);
+  const healthAbortRef = useRef<AbortController | null>(null);
   const presetsRef = useRef<PresetScenario[]>(presets);
   presetsRef.current = presets;
   const paramsRef = useRef<PredictRequest>(params);
   paramsRef.current = params;
   const predictionRef = useRef<PredictResponse | null>(prediction);
   predictionRef.current = prediction;
+  const connectionStatusRef = useRef<ConnectionStatus>(connectionStatus);
+  connectionStatusRef.current = connectionStatus;
+  const errorRef = useRef<string | null>(error);
+  errorRef.current = error;
+  const retryAttemptRef = useRef<number>(0);
   const onPredictSuccessRef = useRef(options?.onPredictSuccess);
   onPredictSuccessRef.current = options?.onPredictSuccess;
   const activePresetIdRef = useRef(activePresetId);
@@ -127,6 +148,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         };
         const result = await predictCollision(normalizedInput, controller.signal);
         setPrediction(result);
+        setPredictionParams(normalizedInput);
         onPredictSuccessRef.current?.(
           normalizedInput,
           result,
@@ -142,6 +164,9 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         }
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
+          setPrediction(null);
+          setPredictionParams(null);
+          setSimPhase("idle");
           setError(
             err instanceof Error
               ? err.message
@@ -149,11 +174,87 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
           );
         }
       } finally {
-        setIsPredicting(false);
+        if (!controller.signal.aborted) {
+          setIsPredicting(false);
+        }
       }
     },
     []
   );
+
+  const checkHealth = useCallback(async (): Promise<boolean> => {
+    healthAbortRef.current?.abort();
+    const controller = new AbortController();
+    healthAbortRef.current = controller;
+
+    const prevStatus = connectionStatusRef.current;
+
+    try {
+      const res = await fetchHealth(controller.signal);
+      if (controller.signal.aborted) return false;
+
+      setHealth(res);
+      retryAttemptRef.current = 0;
+
+      if (res.status !== "ok") {
+        setConnectionStatus("degraded");
+        setConnectionMessage(`Backend health status: ${res.status}`);
+        return false;
+      }
+
+      setConnectionStatus("connected");
+      setConnectionMessage(null);
+
+      if (
+        prevStatus === "disconnected" ||
+        prevStatus === "degraded" ||
+        predictionRef.current === null ||
+        errorRef.current !== null
+      ) {
+        if (presetsRef.current.length === 0) {
+          fetchPresets(controller.signal)
+            .then((presetRes) => {
+              if (!controller.signal.aborted) {
+                setPresets(presetRes.presets);
+              }
+            })
+            .catch(() => {});
+        }
+        if (
+          prevStatus === "disconnected" ||
+          prevStatus === "degraded" ||
+          (predictionRef.current === null && errorRef.current !== null)
+        ) {
+          void runPrediction(paramsRef.current, false);
+        }
+      }
+      return true;
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return false;
+      retryAttemptRef.current += 1;
+
+      if (err instanceof ApiError) {
+        if (err.kind === "http" && err.status === 503) {
+          setConnectionStatus("degraded");
+          setConnectionMessage(err.message);
+        } else if (err.kind === "timeout") {
+          setConnectionStatus("degraded");
+          setConnectionMessage(err.message);
+        } else {
+          setHealth(null);
+          setConnectionStatus("disconnected");
+          setConnectionMessage(err.message);
+        }
+      } else {
+        setHealth(null);
+        setConnectionStatus("disconnected");
+        setConnectionMessage(
+          "Backend API unreachable. Ensure the FastAPI server is running."
+        );
+      }
+      return false;
+    }
+  }, [runPrediction]);
 
   // Sync URL query params whenever slider params settle
   useEffect(() => {
@@ -197,18 +298,91 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
         }
       });
 
-    fetchHealth(controller.signal)
-      .then((res) => setHealth(res))
-      .catch(() => {});
+    void checkHealth();
 
     return () => {
       controller.abort();
+      healthAbortRef.current?.abort();
       if (animFrameRef.current !== null) {
         cancelAnimationFrame(animFrameRef.current);
       }
       predictAbortRef.current?.abort();
     };
-  }, [runPrediction]);
+  }, [runPrediction, checkHealth]);
+
+  // React immediately to API failures/successes across the app and recover cleanly
+  useEffect(() => {
+    const unsubscribe = subscribeApiActivity((event) => {
+      if (event.path === "/api/health") return;
+
+      if (event.ok) {
+        if (connectionStatusRef.current !== "connected") {
+          void checkHealth();
+        }
+        return;
+      }
+
+      if (event.kind === "network") {
+        setHealth(null);
+        setConnectionStatus("disconnected");
+        setConnectionMessage(event.message ?? "Backend API unreachable.");
+      } else if (
+        event.kind === "timeout" ||
+        (event.kind === "http" && event.status !== undefined && event.status >= 500)
+      ) {
+        setConnectionStatus("degraded");
+        setConnectionMessage(event.message ?? "Backend API degraded.");
+        void checkHealth();
+      }
+    });
+
+    return unsubscribe;
+  }, [checkHealth]);
+
+  // Low-overhead adaptive health monitor: slow 30s heartbeat when connected, backoff 3s..15s when offline
+  useEffect(() => {
+    let timerId: number | null = null;
+    let disposed = false;
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      if (timerId !== null) window.clearTimeout(timerId);
+      const status = connectionStatusRef.current;
+      const delayMs =
+        status === "connected"
+          ? 30000
+          : Math.min(15000, 3000 * Math.pow(1.5, Math.min(4, retryAttemptRef.current)));
+
+      timerId = window.setTimeout(async () => {
+        if (disposed) return;
+        if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+          await checkHealth();
+        }
+        scheduleNext();
+      }, delayMs);
+    };
+
+    scheduleNext();
+
+    const handleResume = () => {
+      if (document.visibilityState !== "hidden") {
+        void checkHealth();
+      }
+    };
+    const handleOnline = () => {
+      void checkHealth();
+    };
+
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleResume);
+
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleResume);
+    };
+  }, [checkHealth, connectionStatus]);
 
   const updateParam = useCallback(
     <K extends keyof PredictRequest>(key: K, value: PredictRequest[K]) => {
@@ -459,7 +633,10 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     activePresetId,
     params,
     prediction,
+    predictionParams,
     health,
+    connectionStatus,
+    connectionMessage,
     isPredicting,
     error,
     simRunId,
@@ -473,6 +650,7 @@ export function useCollisionSimulation(options?: UseCollisionSimulationOptions) 
     chainRemnantToNextTarget,
     resetSimulation,
     loadScenario,
+    retryConnection: checkHealth,
   };
 }
 

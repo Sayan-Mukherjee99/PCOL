@@ -1404,7 +1404,7 @@ export function CollisionViewport3D(props: CollisionViewport3DProps) {
     []
   );
 
-  const regime = props.prediction?.regime ?? "Analyzing";
+  const regime = props.prediction?.regime ?? "Awaiting Prediction";
   const dotClass = REGIME_DOT_COLOR[regime] ?? "bg-[#0071E3]";
 
   useEffect(() => {

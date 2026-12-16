@@ -8,8 +8,10 @@ import {
   Globe,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  WifiOff,
 } from "lucide-react";
 import { ExoplanetModal } from "../components/ExoplanetModal";
 import { CoreEnrichmentMeter } from "../components/lab/CoreEnrichmentMeter";
@@ -100,7 +102,10 @@ export function DashboardPage() {
     activePresetId,
     params,
     prediction,
+    predictionParams,
     health,
+    connectionStatus,
+    connectionMessage,
     isPredicting,
     error,
     simRunId,
@@ -113,9 +118,11 @@ export function DashboardPage() {
     simulateImpact,
     reloadParamsAndSimulate,
     chainRemnantToNextTarget,
+    retryConnection,
   } = sim;
 
-  const totalMass = params.target_mass + params.projectile_mass;
+  const activeModelParams = prediction && predictionParams ? predictionParams : params;
+  const totalMass = activeModelParams.target_mass + activeModelParams.projectile_mass;
   const largestRemnant = prediction?.largest_remnant_mass ?? 0;
   const debrisPct = (prediction?.debris_mass_fraction ?? 0) * 100;
   const topProb = prediction
@@ -127,6 +134,26 @@ export function DashboardPage() {
     prediction !== null &&
     prediction.regime !== "Catastrophic Disruption" &&
     prediction.largest_remnant_mass >= 0.05;
+
+  const sidebarError = error ?? connectionMessage;
+  const connectionBadge = {
+    connecting: {
+      label: "Connecting...",
+      textClass: "text-[#6E6E73]",
+    },
+    connected: {
+      label: "API Connected",
+      textClass: "text-[#1D1D1F]",
+    },
+    degraded: {
+      label: "API Degraded",
+      textClass: "text-[#A85A00]",
+    },
+    disconnected: {
+      label: "API Disconnected",
+      textClass: "text-[#C41E16]",
+    },
+  }[connectionStatus];
 
   const exportCsv = () => {
     if (history.length === 0) return;
@@ -404,10 +431,24 @@ export function DashboardPage() {
 
         {/* Bottom Sidebar Action + Health */}
         <div className="mt-6 space-y-3 pt-4 border-t border-black/[0.06]">
-          {error && (
-            <p className="rounded-xl bg-[#FF3B30]/10 px-3 py-2 text-[11px] text-[#C41E16]">
-              {error}
-            </p>
+          {sidebarError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-[#FF3B30]/10 border border-[#FF3B30]/20 px-3 py-2 text-[11px] text-[#C41E16] space-y-1.5"
+            >
+              <p>{sidebarError}</p>
+              {(connectionStatus === "disconnected" ||
+                connectionStatus === "degraded") && (
+                <button
+                  type="button"
+                  onClick={() => void retryConnection()}
+                  className="inline-flex items-center gap-1 font-semibold text-[#0071E3] hover:underline"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Retry connection</span>
+                </button>
+              )}
+            </div>
           )}
 
           <button
@@ -432,19 +473,39 @@ export function DashboardPage() {
           <CopyShareLinkButton params={params} className="w-full h-9 text-[12px]" />
 
           <div className="flex items-center justify-between text-[11px] text-[#6E6E73]">
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2
-                className={`h-3.5 w-3.5 ${
-                  health ? "text-[#34C759]" : "text-[#6E6E73]"
-                }`}
-              />
-              <span>{health ? "API Connected" : "Connecting..."}</span>
+            <span
+              data-testid="dashboard-connection-status"
+              data-status={connectionStatus}
+              title={connectionMessage ?? undefined}
+              className={`inline-flex items-center gap-1.5 font-medium ${connectionBadge.textClass}`}
+            >
+              {connectionStatus === "connected" && (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#34C759]" />
+              )}
+              {connectionStatus === "connecting" && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0071E3]" />
+              )}
+              {connectionStatus === "degraded" && (
+                <AlertTriangle className="h-3.5 w-3.5 text-[#FF9F0A]" />
+              )}
+              {connectionStatus === "disconnected" && (
+                <WifiOff className="h-3.5 w-3.5 text-[#FF3B30]" />
+              )}
+              <span>{connectionBadge.label}</span>
             </span>
-            {health && (
+            {health && connectionStatus === "connected" ? (
               <span className="tabular-nums font-medium text-[#1D1D1F]">
                 {(health.validation_metrics.validation_accuracy * 100).toFixed(1)}% Acc
               </span>
-            )}
+            ) : connectionStatus !== "connecting" ? (
+              <button
+                type="button"
+                onClick={() => void retryConnection()}
+                className="font-medium text-[#0071E3] hover:underline"
+              >
+                Reconnect
+              </button>
+            ) : null}
           </div>
         </div>
       </aside>

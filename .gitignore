@@ -29,3 +29,8 @@ backend/data/*.csv
 # OS & Editor artifacts
 .DS_Store
 *.log
+
+# Playwright E2E artifacts
+frontend/playwright-report/
+frontend/test-results/
+playwright/.cache/

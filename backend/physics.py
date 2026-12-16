@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 # Physical constants in SI units
 G_SI = 6.67430e-11
 M_EARTH_KG = 5.9722e24
@@ -117,9 +119,18 @@ def compute_leinhardt_stewart_metrics(
     energy_window = math.sqrt(min(2.0, max(0.005, energy_ratio))) * math.exp(
         -0.4 * max(0.0, energy_ratio - 0.9)
     )
+    available_non_remnant = (
+        max(0.0, min(1.0, debris_mass_fraction))
+        if debris_mass_fraction is not None
+        else max(0.0, 1.0 - m_lr_ratio)
+    )
     disk_ratio = max(
         0.0,
-        min(0.25, 0.45 * mass_coupling * (0.2 + 0.8 * obliquity_coupling) * energy_window),
+        min(
+            0.25,
+            available_non_remnant,
+            0.45 * mass_coupling * (0.2 + 0.8 * obliquity_coupling) * energy_window,
+        ),
     )
     disk_mass = disk_ratio * m_tot_earth
 
@@ -174,3 +185,66 @@ def compute_disruption_boundary_curve(
             "v_mutual": round(v_ratio, 4),
         })
     return points
+
+
+def reconcile_collision_outputs(
+    m_tar: np.ndarray,
+    m_imp: np.ndarray,
+    b: np.ndarray,
+    reg_preds: np.ndarray,
+    z_tar: np.ndarray,
+    z_imp: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Enforce mass, remnant-ordering, and iron/silicate conservation on surrogate outputs.
+
+    Anchors total surviving planetary mass to ``(1 - f_debris) * M_tot`` because the
+    dimensionless ``debris_mass_fraction`` target is scale-invariant across 4+ orders of
+    magnitude in target mass (validation R^2 = 0.9942), distributes surviving mass
+    proportionally between ``M_lr`` and ``M_slr`` while enforcing ``M_lr >= M_slr >= 0``,
+    and bounds ``Z_lr`` by initial iron and silicate inventories.
+
+    Returns ``(m_lr, m_slr, f_debris, z_lr, z_low, z_high)``.
+    """
+    m_tar_arr = np.asarray(m_tar, dtype=np.float64)
+    m_imp_arr = np.asarray(m_imp, dtype=np.float64)
+    b_arr = np.asarray(b, dtype=np.float64)
+    preds = np.asarray(reg_preds, dtype=np.float64)
+    z_tar_arr = np.asarray(z_tar, dtype=np.float64)
+    z_imp_arr = np.asarray(z_imp, dtype=np.float64)
+
+    m_tot = m_tar_arr + m_imp_arr
+    gamma = m_imp_arr / np.maximum(1e-12, m_tar_arr)
+
+    f_debris = np.clip(preds[:, 2], 0.0, 1.0)
+    m_surv = (1.0 - f_debris) * m_tot
+
+    m1_raw = np.maximum(0.0, preds[:, 0])
+    m2_raw = np.maximum(0.0, preds[:, 1])
+    rem_sum = m1_raw + m2_raw
+    w1 = np.where(rem_sum > 1e-12, m1_raw / np.maximum(1e-12, rem_sum), 1.0)
+
+    m_lr = w1 * m_surv
+    m_slr = (1.0 - w1) * m_surv
+    swap = m_slr > m_lr
+    if np.any(swap):
+        m_lr, m_slr = np.where(swap, m_slr, m_lr), np.where(swap, m_lr, m_slr)
+
+    fe_init = z_tar_arr * m_tar_arr + z_imp_arr * m_imp_arr
+    si_init = m_tot - fe_init
+
+    base_z = np.clip(preds[:, 3], 0.0, 1.0) if preds.shape[1] >= 4 else z_tar_arr
+    # SPH training datasets span target_core_fraction in [0.30, 0.50]; preserve linear
+    # sensitivity outside that support before applying physical Fe/Si bounds.
+    oob_offset = np.minimum(0.0, z_tar_arr - 0.30) + np.maximum(0.0, z_tar_arr - 0.50)
+    z_shift = (z_imp_arr - z_tar_arr) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b_arr)
+    z_unconstrained = np.clip(base_z + oob_offset + z_shift, 0.0, 1.0)
+
+    has_remnant = m_lr > 1e-9
+    safe_m_lr = np.maximum(1e-12, m_lr)
+    z_low = np.where(has_remnant, np.maximum(0.0, 1.0 - si_init / safe_m_lr), 0.0)
+    z_high = np.where(has_remnant, np.minimum(1.0, fe_init / safe_m_lr), 1.0)
+    # Guard floating-point rounding inversion when m_lr == m_tot
+    z_high = np.maximum(z_low, z_high)
+    z_lr = np.where(has_remnant, np.clip(z_unconstrained, z_low, z_high), z_unconstrained)
+
+    return m_lr, m_slr, f_debris, z_lr, z_low, z_high

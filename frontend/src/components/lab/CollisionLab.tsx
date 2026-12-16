@@ -81,7 +81,9 @@ export function SliderRow({
     const parsed = parseFloat(draft);
     if (!Number.isNaN(parsed)) {
       const clamped = Math.min(max, Math.max(min, parsed));
-      onChange(Number(clamped.toFixed(decimals)));
+      const effectiveDecimals = clamped < 0.05 ? Math.max(decimals, 4) : decimals;
+      const rounded = Math.min(max, Math.max(min, Number(clamped.toFixed(effectiveDecimals))));
+      onChange(rounded);
     }
   };
 
@@ -163,7 +165,10 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     activePresetId,
     params,
     prediction,
+    predictionParams,
     health,
+    connectionStatus,
+    connectionMessage,
     isPredicting,
     error,
     simRunId,
@@ -174,6 +179,7 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     loadScenario,
     simulateImpact,
     resetSimulation,
+    retryConnection,
   } = sim;
 
   const [bodyModalOpen, setBodyModalOpen] = useState(false);
@@ -233,7 +239,8 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     }
   };
 
-  const totalInputMass = params.target_mass + params.projectile_mass;
+  const activeModelParams = prediction && predictionParams ? predictionParams : params;
+  const totalInputMass = activeModelParams.target_mass + activeModelParams.projectile_mass;
   const largestMass = prediction?.largest_remnant_mass ?? 0;
   const secondMass = prediction?.second_remnant_mass ?? 0;
   const debrisFrac = prediction?.debris_mass_fraction ?? 0;
@@ -249,7 +256,28 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
     ? (health.validation_metrics.validation_accuracy * 100).toFixed(1)
     : null;
 
-  const isBackendConnected = Boolean(!error && (health || prediction));
+  const statusMeta = {
+    connecting: {
+      pillClass: "bg-white text-[#6E6E73] border-black/[0.06]",
+      dotClass: "bg-[#0071E3] animate-pulse",
+      label: "Connecting to ML Engine...",
+    },
+    connected: {
+      pillClass: "bg-white text-[#1D1D1F] border-black/[0.06]",
+      dotClass: "bg-[#34C759] animate-pulse",
+      label: "ML Engine Connected · XGBoost + SHAP",
+    },
+    degraded: {
+      pillClass: "bg-[#FF9F0A]/12 text-[#A85A00] border-[#FF9F0A]/30",
+      dotClass: "bg-[#FF9F0A]",
+      label: "ML Engine Degraded",
+    },
+    disconnected: {
+      pillClass: "bg-[#FF3B30]/10 text-[#C41E16] border-[#FF3B30]/20",
+      dotClass: "bg-[#FF3B30]",
+      label: "ML Engine Disconnected",
+    },
+  }[connectionStatus];
   const topConfidencePct = prediction
     ? (prediction.regime_probabilities?.[prediction.regime] ?? 0) * 100
     : 0;
@@ -382,9 +410,12 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           </div>
 
           <div className="mt-6 space-y-2.5">
-            {error && (
-              <p className="rounded-2xl bg-[#FF3B30]/10 px-3 py-2 text-[12px] text-[#D70015]">
-                {error}
+            {(error || connectionMessage) && (
+              <p
+                role="alert"
+                className="rounded-2xl bg-[#FF3B30]/10 px-3 py-2 text-[12px] text-[#D70015]"
+              >
+                {error ?? connectionMessage}
               </p>
             )}
             <div className="rounded-2xl bg-white/75 border border-black/[0.06] p-2 space-y-2 shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
@@ -438,27 +469,27 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
           <div className="shrink-0 bg-[#F5F5F7] rounded-2xl px-4 py-3 border border-black/[0.06] flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#6E6E73]">
               <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
-                  isBackendConnected
-                    ? "bg-white text-[#1D1D1F] border-black/[0.06]"
-                    : "bg-[#FF3B30]/10 text-[#C41E16] border-[#FF3B30]/20"
-                }`}
+                data-testid="lab-connection-status"
+                data-status={connectionStatus}
+                title={connectionMessage ?? undefined}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${statusMeta.pillClass}`}
               >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    isBackendConnected
-                      ? "bg-[#34C759] animate-pulse"
-                      : "bg-[#FF3B30]"
-                  }`}
-                />
-                <span>
-                  {isBackendConnected
-                    ? "ML Engine Connected · XGBoost + SHAP"
-                    : "ML Engine Offline"}
-                </span>
+                <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
+                <span>{statusMeta.label}</span>
               </span>
+              {(connectionStatus === "disconnected" ||
+                connectionStatus === "degraded") && (
+                <button
+                  type="button"
+                  onClick={() => void retryConnection()}
+                  className="rounded-full bg-white hover:bg-black/[0.04] border border-black/[0.08] px-2.5 py-0.5 text-[11px] font-medium text-[#0071E3] transition-colors"
+                >
+                  Retry
+                </button>
+              )}
               <span className="font-medium text-[#1D1D1F]">
-                {prediction?.regime ?? "Ready"}
+                {prediction?.regime ??
+                  (connectionStatus === "disconnected" ? "Offline" : "Ready")}
               </span>
               <span>·</span>
               <span className="tabular-nums">
@@ -939,9 +970,13 @@ export function CollisionLab({ sim }: { sim: CollisionSimulationController }) {
               <span>SPH Model Accuracy</span>
             </div>
             <span className="tabular-nums text-[12px] font-semibold text-[#0071E3]">
-              {accuracyPct
+              {accuracyPct && connectionStatus === "connected"
                 ? `${accuracyPct}% · ${health?.row_count.toLocaleString()} sims`
-                : "Connecting..."}
+                : connectionStatus === "disconnected"
+                  ? "Offline"
+                  : connectionStatus === "degraded"
+                    ? "Degraded"
+                    : "Connecting..."}
             </span>
           </div>
         </div>

@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import math
 import os
+import struct
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
 import joblib
 import numpy as np
 import shap
+import xgboost as xgb
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +27,7 @@ try:
         compute_disruption_boundary_curve,
         compute_leinhardt_stewart_metrics,
         compute_mutual_escape_velocity,
+        reconcile_collision_outputs,
     )
     from .sbdb import SbdbSearchResponse, search_sbdb_bodies
 except ImportError:
@@ -34,6 +37,7 @@ except ImportError:
         compute_disruption_boundary_curve,
         compute_leinhardt_stewart_metrics,
         compute_mutual_escape_velocity,
+        reconcile_collision_outputs,
     )
     from sbdb import SbdbSearchResponse, search_sbdb_bodies
 
@@ -288,6 +292,115 @@ CURATED_PRESETS: list[PresetScenario] = [
 ]
 
 
+def _ubjson_read_int(buf: bytes, pos: int) -> tuple[int, int]:
+    tag = buf[pos]
+    pos += 1
+    fmt_map = {
+        ord("i"): (">b", 1),
+        ord("U"): ("B", 1),
+        ord("I"): (">h", 2),
+        ord("l"): (">i", 4),
+        ord("L"): (">q", 8),
+    }
+    if tag not in fmt_map:
+        raise ValueError(f"Unsupported UBJSON length tag: {chr(tag)!r}")
+    fmt, size = fmt_map[tag]
+    return struct.unpack(fmt, buf[pos : pos + size])[0], pos + size
+
+
+def _ubjson_skip_value(buf: bytes, pos: int) -> int:
+    tag = buf[pos]
+    pos += 1
+    if tag in (ord("Z"), ord("N"), ord("T"), ord("F")):
+        return pos
+    fixed_sizes = {
+        ord("i"): 1,
+        ord("U"): 1,
+        ord("I"): 2,
+        ord("l"): 4,
+        ord("L"): 8,
+        ord("d"): 4,
+        ord("D"): 8,
+        ord("C"): 1,
+    }
+    if tag in fixed_sizes:
+        return pos + fixed_sizes[tag]
+    if tag == ord("S"):
+        slen, pos = _ubjson_read_int(buf, pos)
+        return pos + slen
+    if tag == ord("{"):
+        while buf[pos] != ord("}"):
+            klen, pos = _ubjson_read_int(buf, pos)
+            pos += klen
+            pos = _ubjson_skip_value(buf, pos)
+        return pos + 1
+    if tag == ord("["):
+        if buf[pos] == ord("$"):
+            elem_tag = buf[pos + 1]
+            pos += 2  # skip '$' and element type
+            if buf[pos] != ord("#"):
+                raise ValueError("Expected '#' after UBJSON typed array element")
+            pos += 1
+            count, pos = _ubjson_read_int(buf, pos)
+            return pos + count * fixed_sizes[elem_tag]
+        if buf[pos] == ord("#"):
+            pos += 1
+            count, pos = _ubjson_read_int(buf, pos)
+            for _ in range(count):
+                pos = _ubjson_skip_value(buf, pos)
+            return pos
+        while buf[pos] != ord("]"):
+            pos = _ubjson_skip_value(buf, pos)
+        return pos + 1
+    raise ValueError(f"Unsupported UBJSON type tag: {chr(tag)!r}")
+
+
+def _extract_ubjson_model_payload(buf: bytes) -> bytearray | None:
+    """Extract the 'Model' UBJSON object from an XGBoost {Config, Model} buffer."""
+    if not buf or buf[0] != ord("{"):
+        return None
+    pos = 1
+    while pos < len(buf) and buf[pos] != ord("}"):
+        klen, pos = _ubjson_read_int(buf, pos)
+        key = buf[pos : pos + klen].decode("utf-8", errors="replace")
+        pos += klen
+        val_start = pos
+        val_end = _ubjson_skip_value(buf, pos)
+        if key == "Model":
+            return bytearray(buf[val_start:val_end])
+        pos = val_end
+    return None
+
+
+@contextmanager
+def _cross_platform_xgboost_unpickling():
+    """Fallback to Booster.load_model when cross-OS Config rng_state fails unserialization."""
+    orig_setstate = xgb.Booster.__setstate__
+
+    def _compat_setstate(self: xgb.Booster, state: dict[str, Any]) -> None:
+        try:
+            orig_setstate(self, state)
+        except xgb.core.XGBoostError as exc:
+            buf = state.get("handle")
+            if "input stream corrupted" not in str(exc) or buf is None:
+                raise
+            model_ubj = _extract_ubjson_model_payload(bytes(buf))
+            if model_ubj is None:
+                raise
+            bst = xgb.Booster()
+            bst.load_model(model_ubj)
+            new_state = dict(state)
+            new_state["handle"] = bst.handle
+            bst.handle = None
+            self.__dict__.update(new_state)
+
+    xgb.Booster.__setstate__ = _compat_setstate  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        xgb.Booster.__setstate__ = orig_setstate  # type: ignore[method-assign]
+
+
 def load_artifacts(app: FastAPI) -> None:
     """Load trained XGBoost models, quantile regressors, LabelEncoder, and metrics.json."""
     classifier_path = MODELS_DIR / "regime_classifier.joblib"
@@ -300,18 +413,19 @@ def load_artifacts(app: FastAPI) -> None:
         if not artifact.exists():
             raise RuntimeError(f"Missing required model artifact: {artifact}")
 
-    app.state.classifier = joblib.load(classifier_path)
-    app.state.regressor = joblib.load(regressor_path)
-    app.state.quantile_regressors = (
-        joblib.load(quantile_path) if quantile_path.exists() else None
-    )
-    app.state.label_encoder = joblib.load(encoder_path)
-    exp_path = MODELS_DIR / "explainer.joblib"
-    app.state.explainer = (
-        joblib.load(exp_path)
-        if exp_path.exists()
-        else shap.TreeExplainer(app.state.classifier)
-    )
+    with _cross_platform_xgboost_unpickling():
+        app.state.classifier = joblib.load(classifier_path)
+        app.state.regressor = joblib.load(regressor_path)
+        app.state.quantile_regressors = (
+            joblib.load(quantile_path) if quantile_path.exists() else None
+        )
+        app.state.label_encoder = joblib.load(encoder_path)
+        exp_path = MODELS_DIR / "explainer.joblib"
+        app.state.explainer = (
+            joblib.load(exp_path)
+            if exp_path.exists()
+            else shap.TreeExplainer(app.state.classifier)
+        )
     app.state.metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
     app.state.benchmark_store = BenchmarkStore.load(BASE_DIR / "data")
 
@@ -531,39 +645,49 @@ def predict(payload: PredictRequest) -> PredictResponse:
     }
 
     m_tot = m_tar + m_imp
-    reg_pred = regressor.predict(features)[0]
-    largest_remnant_mass = float(np.clip(reg_pred[0], 0.0, m_tot))
-    second_remnant_mass = float(
-        np.clip(reg_pred[1], 0.0, max(0.0, m_tot - largest_remnant_mass))
+    reg_preds = regressor.predict(features)
+    m_lr_arr, m_slr_arr, f_deb_arr, z_lr_arr, z_low_arr, z_high_arr = reconcile_collision_outputs(
+        np.array([m_tar]),
+        np.array([m_imp]),
+        np.array([b]),
+        reg_preds,
+        np.array([z_targ]),
+        np.array([z_imp]),
     )
-    debris_mass_fraction = float(np.clip(reg_pred[2], 0.0, 1.0))
+    largest_remnant_mass = float(m_lr_arr[0])
+    second_remnant_mass = float(m_slr_arr[0])
+    debris_mass_fraction = float(f_deb_arr[0])
+    post_impact_core_fraction = float(z_lr_arr[0])
+    z_min_fe_si = float(z_low_arr[0])
+    z_max_fe_si = float(z_high_arr[0])
+    has_remnant = largest_remnant_mass > 1e-9
 
-    base_z_lr = float(np.clip(reg_pred[3], 0.0, 1.0)) if len(reg_pred) >= 4 else z_targ
-    mass_weighted_z_shift = (z_imp - z_targ) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b)
-    post_impact_core_fraction = float(np.clip(base_z_lr + mass_weighted_z_shift, 0.0, 1.0))
     rounded_core_fraction = round(post_impact_core_fraction, 6)
     super_mercury_candidate = rounded_core_fraction > 0.55
 
     # Quantile 80% uncertainty bands
+    oob_z_offset = min(0.0, z_targ - 0.30) + max(0.0, z_targ - 0.50)
+    mass_weighted_z_shift = (z_imp - z_targ) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b)
+    total_z_shift = oob_z_offset + mass_weighted_z_shift
+
     if quantiles is not None:
         q_rem_low = float(np.clip(quantiles["remnant_low"].predict(features)[0], 0.0, m_tot))
         q_rem_high = float(np.clip(quantiles["remnant_high"].predict(features)[0], 0.0, m_tot))
         rem_ci_low = min(largest_remnant_mass, q_rem_low, q_rem_high)
         rem_ci_high = min(m_tot, max(largest_remnant_mass, q_rem_low, q_rem_high))
 
-        q_core_low = float(
-            np.clip(float(quantiles["core_low"].predict(features)[0]) + mass_weighted_z_shift, 0.0, 1.0)
-        )
-        q_core_high = float(
-            np.clip(float(quantiles["core_high"].predict(features)[0]) + mass_weighted_z_shift, 0.0, 1.0)
-        )
+        q_core_low = float(np.clip(float(quantiles["core_low"].predict(features)[0]) + total_z_shift, 0.0, 1.0))
+        q_core_high = float(np.clip(float(quantiles["core_high"].predict(features)[0]) + total_z_shift, 0.0, 1.0))
+        if has_remnant:
+            q_core_low = float(np.clip(q_core_low, z_min_fe_si, z_max_fe_si))
+            q_core_high = float(np.clip(q_core_high, z_min_fe_si, z_max_fe_si))
         core_ci_low = min(post_impact_core_fraction, q_core_low, q_core_high)
         core_ci_high = max(post_impact_core_fraction, q_core_low, q_core_high)
     else:
         rem_ci_low = max(0.0, largest_remnant_mass * 0.88)
         rem_ci_high = min(m_tot, largest_remnant_mass * 1.12)
-        core_ci_low = max(0.0, post_impact_core_fraction - 0.06)
-        core_ci_high = min(1.0, post_impact_core_fraction + 0.06)
+        core_ci_low = max(z_min_fe_si if has_remnant else 0.0, post_impact_core_fraction - 0.06)
+        core_ci_high = min(z_max_fe_si if has_remnant else 1.0, post_impact_core_fraction + 0.06)
 
     # Leinhardt & Stewart (2012) analytical comparison & Cambioni/Emsenhuber estimators
     ls = compute_leinhardt_stewart_metrics(
@@ -671,7 +795,15 @@ def predict_batch(payload: BatchSweepRequest) -> BatchSweepResponse:
     regimes = label_encoder.inverse_transform(best_indices)
 
     reg_preds = regressor.predict(X)
-    remnant_ratios = np.clip(reg_preds[:, 0] / max(1e-6, m_tot), 0.0, 1.0)
+    m_lr_batch, _, _, _, _, _ = reconcile_collision_outputs(
+        np.full(total_points, m_tar, dtype=np.float64),
+        np.full(total_points, m_imp, dtype=np.float64),
+        b_arr,
+        reg_preds,
+        np.full(total_points, z_targ, dtype=np.float64),
+        np.full(total_points, z_imp, dtype=np.float64),
+    )
+    remnant_ratios = np.clip(m_lr_batch / max(1e-9, m_tot), 0.0, 1.0)
 
     quantiles = getattr(app.state, "quantile_regressors", None)
     if quantiles is not None:
@@ -758,10 +890,11 @@ def inverse_solve(payload: InverseSolveRequest) -> InverseSolveResponse:
         ).astype(np.float32)
 
         reg_preds = regressor.predict(X)
-        pred_m = np.maximum(0.0, reg_preds[:, 0])
-        base_z = np.clip(reg_preds[:, 3], 0.0, 1.0)
-        z_shift = (z_imp - z_tar) * (gamma / (1.0 + gamma)) * (1.0 - 0.5 * b_arr)
-        pred_z = np.clip(base_z + z_shift, 0.0, 1.0)
+        m_imp_vec = m_tar * gamma
+        m_lr_vec, _, _, pred_z, _, _ = reconcile_collision_outputs(
+            m_tar, m_imp_vec, b_arr, reg_preds, z_tar, z_imp
+        )
+        pred_m = m_lr_vec
 
         rel_m_err = (pred_m - target_m) / max(0.05, target_m)
         z_err = (pred_z - target_z) / 0.15
@@ -831,23 +964,56 @@ def inverse_solve(payload: InverseSolveRequest) -> InverseSolveResponse:
         if not is_distinct:
             continue
 
+        # Re-evaluate using rounded candidate inputs so forward /predict matches identically
+        r_m_tar = round(m_tar, 4)
+        r_m_imp = max(0.0001, round(m_imp, 4))
+        r_v_imp = min(60.0, max(1.0, round(v_imp, 2)))
+        r_angle = round(angle, 1)
+        r_inc = round(inc_deg, 1)
+        r_spin = round(spin_crit, 2)
+        r_z1 = round(z_tar, 2)
+        r_z2 = round(z_imp, 2)
+        r_gamma = r_m_imp / max(1e-9, r_m_tar)
+        r_b = math.sin(math.radians(r_angle))
+        r_v_mut = r_v_imp / compute_mutual_escape_velocity(r_m_tar, r_m_imp)
+        _, _, _, r_align, r_eff_spin = _compute_alignment_and_spin(r_inc, 0.0, 0.0, r_spin)
+        X_cand = np.array(
+            [[r_m_tar, r_gamma, r_b, r_v_mut, r_z1, r_z2, r_eff_spin, r_align]],
+            dtype=np.float32,
+        )
+        c_probs = classifier.predict_proba(X_cand)[0]
+        c_regime = str(label_encoder.inverse_transform([int(np.argmax(c_probs))])[0])
+        c_m_lr, _, _, c_z_lr, _, _ = reconcile_collision_outputs(
+            np.array([r_m_tar]),
+            np.array([r_m_imp]),
+            np.array([r_b]),
+            regressor.predict(X_cand),
+            np.array([r_z1]),
+            np.array([r_z2]),
+        )
+        c_pred_m = float(c_m_lr[0])
+        c_pred_z = float(c_z_lr[0])
+        c_err = ((c_pred_m - target_m) / max(0.05, target_m)) ** 2 + ((c_pred_z - target_z) / 0.15) ** 2
+        if payload.preferred_regime and c_regime != payload.preferred_regime:
+            c_err += 0.35
+
         selected.append(
             InverseCandidate(
                 rank=len(selected) + 1,
-                target_mass=round(m_tar, 4),
-                projectile_mass=round(m_imp, 4),
-                impact_velocity_kms=round(v_imp, 2),
-                impact_angle_deg=round(angle, 1),
-                orbital_inclination_deg=round(inc_deg, 1),
+                target_mass=r_m_tar,
+                projectile_mass=r_m_imp,
+                impact_velocity_kms=r_v_imp,
+                impact_angle_deg=r_angle,
+                orbital_inclination_deg=r_inc,
                 target_obliquity_deg=0.0,
                 projectile_obliquity_deg=0.0,
-                target_spin_crit=round(spin_crit, 2),
-                target_core_fraction=round(z_tar, 2),
-                projectile_core_fraction=round(z_imp, 2),
-                predicted_regime=regime,
-                predicted_remnant_mass=round(pred_m, 4),
-                predicted_core_fraction=round(pred_z, 4),
-                residual_error=round(math.sqrt(err), 4),
+                target_spin_crit=r_spin,
+                target_core_fraction=r_z1,
+                projectile_core_fraction=r_z2,
+                predicted_regime=c_regime,
+                predicted_remnant_mass=round(c_pred_m, 4),
+                predicted_core_fraction=round(c_pred_z, 4),
+                residual_error=round(math.sqrt(c_err), 4),
             )
         )
         if len(selected) >= 3:

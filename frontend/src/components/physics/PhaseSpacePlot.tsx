@@ -1,6 +1,6 @@
-import { useMemo, useState, useEffect } from "react";
-import { ArrowRight, Loader2 } from "lucide-react";
-import { predictBatchSweep } from "../../lib/api";
+import { useEffect, useId, useMemo, useState } from "react";
+import { AlertCircle, ArrowRight, Loader2, RefreshCw } from "lucide-react";
+import { predictBatchSweep, subscribeApiActivity } from "../../lib/api";
 import {
   computeMutualEscapeVelocity,
   computeNormalizedVelocity,
@@ -38,11 +38,12 @@ const CHART = {
 const N_ANGLES = 20;
 const N_VELS = 20;
 
+// Cell-center coordinates tiling [0, 90] deg x [0.5, 7.5] v/v_esc uniformly
 const ANGLES_GRID = Array.from({ length: N_ANGLES }, (_, i) =>
-  Number(((i / (N_ANGLES - 1)) * 89).toFixed(1))
+  Number((((i + 0.5) / N_ANGLES) * (CHART.xMax - CHART.xMin) + CHART.xMin).toFixed(2))
 );
 const V_GRID = Array.from({ length: N_VELS }, (_, i) =>
-  Number((0.8 + (i / (N_VELS - 1)) * 6.4).toFixed(3))
+  Number((((i + 0.5) / N_VELS) * (CHART.yMax - CHART.yMin) + CHART.yMin).toFixed(3))
 );
 
 const REGIME_RGBA: Record<string, [number, number, number]> = {
@@ -98,14 +99,18 @@ function xToPx(angleDeg: number): number {
   );
 }
 
-function yToPx(vNorm: number): number {
+function yToPxRaw(vNorm: number): number {
   const plotH = CHART.height - CHART.padTop - CHART.padBottom;
-  const clamped = Math.min(CHART.yMax, Math.max(CHART.yMin, vNorm));
   return (
     CHART.padTop +
     plotH -
-    ((clamped - CHART.yMin) / (CHART.yMax - CHART.yMin)) * plotH
+    ((vNorm - CHART.yMin) / (CHART.yMax - CHART.yMin)) * plotH
   );
+}
+
+function yToPx(vNorm: number): number {
+  const clamped = Math.min(CHART.yMax, Math.max(CHART.yMin, vNorm));
+  return yToPxRaw(clamped);
 }
 
 function buildSmoothHeatmapUrl(
@@ -182,10 +187,13 @@ export function PhaseSpacePlot({
   onSelectPhasePoint,
   onLoadPointInLab,
 }: PhaseSpacePlotProps) {
+  const clipId = useId();
   const [gridPoints, setGridPoints] = useState<BatchSweepPoint[]>([]);
   const [analyticalCurve, setAnalyticalCurve] = useState<AnalyticalCurvePoint[]>([]);
   const [sweepMs, setSweepMs] = useState<number | null>(null);
   const [loadingSweep, setLoadingSweep] = useState<boolean>(false);
+  const [sweepError, setSweepError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
   const [showAnalytical, setShowAnalytical] = useState<boolean>(true);
   const [mode, setMode] = useState<HeatmapMode>("regime");
   const [hovered, setHovered] = useState<BatchSweepPoint | null>(null);
@@ -193,6 +201,7 @@ export function PhaseSpacePlot({
     angleDeg: number;
     vMutual: number;
     velocityKms: number;
+    wasClamped: boolean;
     regime: string;
   } | null>(null);
 
@@ -200,6 +209,7 @@ export function PhaseSpacePlot({
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       setLoadingSweep(true);
+      setSweepError(null);
       predictBatchSweep(
         {
           target_mass: params.target_mass,
@@ -219,9 +229,19 @@ export function PhaseSpacePlot({
           setGridPoints(res.points);
           setAnalyticalCurve(res.analytical_disruption_curve);
           setSweepMs(res.elapsed_ms);
+          setSweepError(null);
         })
-        .catch(() => {
-          // Retain previous map if aborted or offline
+        .catch((err) => {
+          if ((err as Error).name !== "AbortError") {
+            setGridPoints([]);
+            setAnalyticalCurve([]);
+            setSweepMs(null);
+            setSweepError(
+              err instanceof Error
+                ? err.message
+                : "Failed to load 2D phase-space sweep."
+            );
+          }
         })
         .finally(() => {
           if (!controller.signal.aborted) setLoadingSweep(false);
@@ -241,7 +261,18 @@ export function PhaseSpacePlot({
     params.target_spin_crit,
     params.target_core_fraction,
     params.projectile_core_fraction,
+    retryNonce,
   ]);
+
+  // Automatically re-run a failed sweep as soon as backend connectivity recovers.
+  useEffect(() => {
+    if (!sweepError) return;
+    return subscribeApiActivity((event) => {
+      if (event.ok && event.path !== "/api/predict/batch") {
+        setRetryNonce((n) => n + 1);
+      }
+    });
+  }, [sweepError]);
 
   const liveVMutual =
     prediction &&
@@ -283,35 +314,33 @@ export function PhaseSpacePlot({
       for (let vi = 0; vi < N_VELS; vi++) {
         const pt = gridPoints[ai * N_VELS + vi];
         if (!pt) continue;
+        const cellBottom = plotBottom - vi * cellH;
+        const cellTop = cellBottom - cellH;
+        const cellLeft = CHART.padLeft + ai * cellW;
+        const cellRight = cellLeft + cellW;
         if (ai + 1 < N_ANGLES) {
           const right = gridPoints[(ai + 1) * N_VELS + vi];
           if (right && right.regime !== pt.regime) {
-            const bx = xToPx((pt.impact_angle_deg + right.impact_angle_deg) * 0.5);
-            const by0 = yToPx(pt.v_mutual) - cellH * 0.5;
-            const by1 = yToPx(pt.v_mutual) + cellH * 0.5;
-            segs.push(`M${bx.toFixed(1)},${by0.toFixed(1)}L${bx.toFixed(1)},${by1.toFixed(1)}`);
+            segs.push(`M${cellRight.toFixed(1)},${cellTop.toFixed(1)}L${cellRight.toFixed(1)},${cellBottom.toFixed(1)}`);
           }
         }
         if (vi + 1 < N_VELS) {
           const top = gridPoints[ai * N_VELS + (vi + 1)];
           if (top && top.regime !== pt.regime) {
-            const by = yToPx((pt.v_mutual + top.v_mutual) * 0.5);
-            const bx0 = xToPx(pt.impact_angle_deg) - cellW * 0.5;
-            const bx1 = xToPx(pt.impact_angle_deg) + cellW * 0.5;
-            segs.push(`M${bx0.toFixed(1)},${by.toFixed(1)}L${bx1.toFixed(1)},${by.toFixed(1)}`);
+            segs.push(`M${cellLeft.toFixed(1)},${cellTop.toFixed(1)}L${cellRight.toFixed(1)},${cellTop.toFixed(1)}`);
           }
         }
       }
     }
     return segs.join(" ");
-  }, [gridPoints, cellW, cellH]);
+  }, [gridPoints, cellW, cellH, plotBottom]);
 
   const analyticalPath = useMemo(() => {
     if (analyticalCurve.length === 0) return "";
     return analyticalCurve
       .map((pt, idx) => {
         const px = xToPx(pt.impact_angle_deg);
-        const py = yToPx(pt.v_mutual);
+        const py = yToPxRaw(pt.v_mutual);
         return `${idx === 0 ? "M" : "L"}${px.toFixed(1)},${py.toFixed(1)}`;
       })
       .join(" ");
@@ -322,14 +351,17 @@ export function PhaseSpacePlot({
       params.target_mass,
       params.projectile_mass
     );
+    const rawVelocityKms = pt.v_mutual * vEsc;
     const velocityKms = Number(
-      Math.min(60.0, Math.max(1.0, pt.v_mutual * vEsc)).toFixed(1)
+      Math.min(60.0, Math.max(1.0, rawVelocityKms)).toFixed(1)
     );
+    const wasClamped = rawVelocityKms > 60.0 || rawVelocityKms < 1.0;
     const angleDeg = Math.round(pt.impact_angle_deg);
     setSelectedPoint({
       angleDeg,
       vMutual: pt.v_mutual,
       velocityKms,
+      wasClamped,
       regime: pt.regime,
     });
     onSelectPhasePoint?.(angleDeg, velocityKms);
@@ -342,13 +374,13 @@ export function PhaseSpacePlot({
     const py = yToPx(hovered.v_mutual);
     const xPct = (px / CHART.width) * 100;
     const yPct = (py / CHART.height) * 100;
-    const flipX = xPct > 64;
-    const flipY = yPct < 28;
+    const flipX = xPct > 56;
+    const flipY = yPct < 30;
     return {
       left: `${xPct}%`,
       top: `${yPct}%`,
-      transform: `translate(${flipX ? "calc(-100% - 12px)" : "12px"}, ${
-        flipY ? "12px" : "calc(-100% - 12px)"
+      transform: `translate(${flipX ? "calc(-100% - 10px)" : "10px"}, ${
+        flipY ? "10px" : "calc(-100% - 10px)"
       })`,
     };
   }, [hovered]);
@@ -431,14 +463,38 @@ export function PhaseSpacePlot({
             <span>Q*ᵣᴅ Curve</span>
           </button>
 
-          <div className="flex items-center gap-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-2.5 py-1 text-[11px] font-medium tabular-nums text-[#1D1D1F]">
+          <div
+            data-testid="phase-crosshair-readout"
+            className="flex items-center gap-1.5 rounded-full bg-[#F5F5F7] border border-black/[0.06] px-2.5 py-1 text-[11px] font-medium tabular-nums text-[#1D1D1F]"
+          >
             <span className="h-2 w-2 rounded-full bg-[#0071E3] animate-pulse" />
             <span>
               θ={params.impact_angle_deg.toFixed(0)}° · v/vₑₛ𝒸={liveVMutual.toFixed(2)}×
+              {liveVMutual > CHART.yMax ? " (clipped)" : ""}
             </span>
           </div>
         </div>
       </div>
+
+      {sweepError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#FF3B30]/10 border border-[#FF3B30]/20 px-3.5 py-2 text-[12px] text-[#C41E16]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{sweepError}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#0071E3] border border-black/[0.08] hover:bg-[#F5F5F7]"
+          >
+            <RefreshCw className="h-3 w-3" />
+            <span>Retry sweep</span>
+          </button>
+        </div>
+      )}
 
       {/* Inline Legend Strip Visibly Above the Plot */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F5F5F7]/80 border border-black/[0.05] px-3.5 py-2 text-[11px] text-[#6E6E73]">
@@ -510,6 +566,13 @@ export function PhaseSpacePlot({
 
       {/* Main SVG Phase Plot */}
       <div className="relative w-full rounded-2xl bg-white border border-black/[0.06] p-2 sm:p-3">
+        {gridPoints.length === 0 && loadingSweep && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-white/80 backdrop-blur-[1px] text-[12px] font-medium text-[#6E6E73] gap-2">
+            <Loader2 className="h-4 w-4 animate-spin text-[#0071E3]" />
+            <span>Computing 400-point phase sweep...</span>
+          </div>
+        )}
+
         <svg
           viewBox={`0 0 ${CHART.width} ${CHART.height}`}
           className="w-full h-auto overflow-visible"
@@ -517,6 +580,17 @@ export function PhaseSpacePlot({
           aria-label="2D Collision Regime Phase Map"
           onMouseLeave={() => setHovered(null)}
         >
+          <defs>
+            <clipPath id={clipId}>
+              <rect
+                x={CHART.padLeft}
+                y={CHART.padTop}
+                width={plotW}
+                height={plotH}
+              />
+            </clipPath>
+          </defs>
+
           {/* Smooth bilinearly interpolated heatmap canvas */}
           {heatmapUrl && (
             <image
@@ -544,8 +618,10 @@ export function PhaseSpacePlot({
 
           {/* Interactive Click & Hover Hit-Test Lattice */}
           {gridPoints.map((pt, idx) => {
-            const x = Math.max(CHART.padLeft, xToPx(pt.impact_angle_deg) - cellW * 0.5);
-            const y = Math.max(CHART.padTop, yToPx(pt.v_mutual) - cellH * 0.5);
+            const ai = Math.floor(idx / N_VELS);
+            const vi = idx % N_VELS;
+            const x = CHART.padLeft + ai * cellW;
+            const y = plotBottom - (vi + 1) * cellH;
             const isHovered =
               hovered?.impact_angle_deg === pt.impact_angle_deg &&
               hovered?.v_mutual === pt.v_mutual;
@@ -556,12 +632,27 @@ export function PhaseSpacePlot({
                 y={y}
                 width={cellW}
                 height={cellH}
-                fill={isHovered ? "rgba(29,29,31,0.08)" : "transparent"}
+                role="button"
+                tabIndex={0}
+                data-testid="phase-cell"
+                data-angle={pt.impact_angle_deg}
+                data-v-mutual={pt.v_mutual}
+                data-regime={pt.regime}
+                aria-label={`${pt.regime} at ${pt.impact_angle_deg.toFixed(1)} degrees, ${pt.v_mutual.toFixed(2)} times escape velocity`}
+                fill={isHovered ? "rgba(29,29,31,0.10)" : "transparent"}
                 stroke={isHovered ? "#1D1D1F" : "none"}
                 strokeWidth={isHovered ? 1.2 : 0}
                 onMouseEnter={() => setHovered(pt)}
+                onFocus={() => setHovered(pt)}
+                onBlur={() => setHovered((curr) => (curr === pt ? null : curr))}
                 onClick={() => handleCellClick(pt)}
-                className="cursor-crosshair"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleCellClick(pt);
+                  }
+                }}
+                className="cursor-crosshair focus:outline-none"
               />
             );
           })}
@@ -619,14 +710,17 @@ export function PhaseSpacePlot({
 
           {/* Leinhardt & Stewart (2012) Analytical Q_R = Q*_RD Curve */}
           {showAnalytical && analyticalPath && (
-            <path
-              d={analyticalPath}
-              fill="none"
-              stroke="#1D1D1F"
-              strokeWidth={2}
-              strokeDasharray="6 4"
-              className="pointer-events-none"
-            />
+            <g clipPath={`url(#${clipId})`}>
+              <path
+                data-testid="analytical-disruption-curve"
+                d={analyticalPath}
+                fill="none"
+                stroke="#1D1D1F"
+                strokeWidth={2}
+                strokeDasharray="6 4"
+                className="pointer-events-none"
+              />
+            </g>
           )}
 
           {/* Outer Plot Frame */}
@@ -720,12 +814,13 @@ export function PhaseSpacePlot({
         {/* Cursor-Following Tooltip */}
         {hovered && hoveredTooltipStyle && (
           <div
+            data-testid="phase-tooltip"
             style={hoveredTooltipStyle}
             className="pointer-events-none absolute z-20 min-w-[185px] rounded-xl bg-white/95 backdrop-blur-md border border-black/[0.08] px-3 py-2 text-[11px] shadow-lg tabular-nums"
           >
             <p className="font-semibold text-[#1D1D1F]">{hovered.regime}</p>
             <p className="font-mono text-[#6E6E73]">
-              θ={hovered.impact_angle_deg.toFixed(0)}° · v/vₑₛ𝒸={hovered.v_mutual.toFixed(2)}×
+              θ={hovered.impact_angle_deg.toFixed(1)}° · v/vₑₛ𝒸={hovered.v_mutual.toFixed(2)}×
             </p>
             <p className="mt-0.5 font-mono text-[#0071E3] font-medium">
               Conf {(hovered.confidence * 100).toFixed(0)}% · Mₗᵣ/Mₜₒₜ{" "}
@@ -740,7 +835,10 @@ export function PhaseSpacePlot({
 
       {/* Selected Point Action Strip ("Load Point in 3D Lab →") */}
       {selectedPoint && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#F5F5F7] border border-[#0071E3]/25 px-4 py-2.5">
+        <div
+          data-testid="selected-phase-strip"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl bg-[#F5F5F7] border border-[#0071E3]/25 px-4 py-2.5"
+        >
           <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span className="h-2 w-2 rounded-full bg-[#0071E3]" />
             <span className="font-semibold text-[#1D1D1F]">
@@ -748,7 +846,8 @@ export function PhaseSpacePlot({
             </span>
             <span className="font-mono tabular-nums text-[#6E6E73]">
               θ={selectedPoint.angleDeg}° · v/vₑₛ𝒸={selectedPoint.vMutual.toFixed(2)}× (
-              {selectedPoint.velocityKms.toFixed(1)} km/s) · {selectedPoint.regime}
+              {selectedPoint.velocityKms.toFixed(1)} km/s
+              {selectedPoint.wasClamped ? ", clamped to slider bounds" : ""}) · {selectedPoint.regime}
             </span>
           </div>
 

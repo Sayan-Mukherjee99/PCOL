@@ -148,3 +148,88 @@ def test_sbdb_parsing_and_sanitization(monkeypatch: pytest.MonkeyPatch) -> None:
     # Disallowed characters should fail regex sanitization and fall back cleanly
     unsafe_rec, cached = sbdb._fetch_single_sbdb("Ceres; DROP TABLE")
     assert unsafe_rec is None and cached is False
+
+
+def _assert_prediction_conservation(req: PredictRequest, res) -> None:
+    import math
+
+    m_tot = req.target_mass + req.projectile_mass
+    fe_init = (
+        req.target_core_fraction * req.target_mass
+        + req.projectile_core_fraction * req.projectile_mass
+    )
+    si_init = m_tot - fe_init
+    debris_mass = m_tot * res.debris_mass_fraction
+    reconstructed_total = res.largest_remnant_mass + res.second_remnant_mass + debris_mass
+
+    assert math.isfinite(res.largest_remnant_mass)
+    assert math.isfinite(res.second_remnant_mass)
+    assert math.isfinite(res.debris_mass_fraction)
+    assert math.isfinite(res.post_impact_core_fraction)
+    assert math.isfinite(res.debris_disk_mass)
+    assert math.isfinite(res.volatile_retention_fraction)
+
+    assert pytest.approx(sum(res.regime_probabilities.values()), abs=1e-2) == 1.0
+    assert 0.0 <= res.second_remnant_mass <= res.largest_remnant_mass <= m_tot
+    assert 0.0 <= res.debris_mass_fraction <= 1.0
+    assert 0.0 <= res.post_impact_core_fraction <= 1.0
+    assert reconstructed_total == pytest.approx(m_tot, rel=1e-4, abs=1e-5)
+
+    assert 0.0 <= res.debris_disk_mass_ratio <= res.debris_mass_fraction + 1e-6
+    assert 0.0 <= res.debris_disk_mass <= debris_mass + 1e-5
+    assert 0.0 <= res.volatile_retention_fraction <= 1.0
+
+    assert 0.0 <= res.remnant_mass_ci_low <= res.largest_remnant_mass <= res.remnant_mass_ci_high <= m_tot + 1e-6
+    assert 0.0 <= res.core_fraction_ci_low <= res.post_impact_core_fraction <= res.core_fraction_ci_high <= 1.0
+
+    if res.largest_remnant_mass > 1e-6:
+        fe_lr = res.post_impact_core_fraction * res.largest_remnant_mass
+        si_lr = (1.0 - res.post_impact_core_fraction) * res.largest_remnant_mass
+        assert fe_lr <= fe_init + 1e-5
+        assert si_lr <= si_init + 1e-5
+
+
+def test_conservation_across_presets_regimes_and_random_inputs() -> None:
+    """Verify mass, remnant ordering, iron/silicate, disk, and CI invariants broadly."""
+    import random
+
+    for preset in presets().presets:
+        req = PredictRequest(
+            target_mass=preset.target_mass,
+            projectile_mass=preset.projectile_mass,
+            impact_velocity_kms=preset.impact_velocity_kms,
+            impact_angle_deg=preset.impact_angle_deg,
+            target_core_fraction=preset.target_core_fraction,
+            projectile_core_fraction=preset.projectile_core_fraction,
+        )
+        _assert_prediction_conservation(req, predict(req))
+
+    # Representative cases across all 4 regimes + extreme bounds
+    representative = [
+        PredictRequest(target_mass=1.0, projectile_mass=0.25, impact_velocity_kms=11.0, impact_angle_deg=5.0, target_core_fraction=0.10, projectile_core_fraction=0.10),
+        PredictRequest(target_mass=1.0, projectile_mass=0.25, impact_velocity_kms=18.0, impact_angle_deg=45.0, target_core_fraction=0.35, projectile_core_fraction=0.45),
+        PredictRequest(target_mass=1.0, projectile_mass=0.40, impact_velocity_kms=22.0, impact_angle_deg=72.0, target_core_fraction=0.30, projectile_core_fraction=0.30),
+        PredictRequest(target_mass=0.11, projectile_mass=0.04, impact_velocity_kms=60.0, impact_angle_deg=15.0, target_core_fraction=0.80, projectile_core_fraction=0.80),
+        PredictRequest(target_mass=0.001, projectile_mass=0.0001, impact_velocity_kms=1.0, impact_angle_deg=0.0, target_core_fraction=0.05, projectile_core_fraction=0.95),
+        PredictRequest(target_mass=50.0, projectile_mass=50.0, impact_velocity_kms=200.0, impact_angle_deg=90.0, target_core_fraction=0.95, projectile_core_fraction=0.05),
+    ]
+    for req in representative:
+        _assert_prediction_conservation(req, predict(req))
+
+    rng = random.Random(42)
+    for _ in range(40):
+        m1 = 10 ** rng.uniform(-3.0, 1.5)
+        m2 = 10 ** rng.uniform(-4.0, 1.5)
+        req = PredictRequest(
+            target_mass=round(m1, 5),
+            projectile_mass=round(m2, 5),
+            impact_velocity_kms=round(rng.uniform(1.0, 120.0), 2),
+            impact_angle_deg=round(rng.uniform(0.0, 90.0), 1),
+            orbital_inclination_deg=round(rng.uniform(-90.0, 90.0), 1),
+            target_obliquity_deg=round(rng.uniform(0.0, 180.0), 1),
+            projectile_obliquity_deg=round(rng.uniform(0.0, 180.0), 1),
+            target_spin_crit=round(rng.uniform(-1.0, 1.0), 2),
+            target_core_fraction=round(rng.uniform(0.05, 0.95), 2),
+            projectile_core_fraction=round(rng.uniform(0.05, 0.95), 2),
+        )
+        _assert_prediction_conservation(req, predict(req))
