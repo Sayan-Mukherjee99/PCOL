@@ -2,6 +2,15 @@
 
 Full-stack astrophysical machine-learning web platform for predicting planetary collision outcomes. It combines XGBoost surrogate and quantile uncertainty models trained on 20,842 Smoothed-Particle Hydrodynamics (SPH) simulations with Leinhardt & Stewart (2012) analytical scaling laws, TreeSHAP feature attribution, a SciPy differential-evolution inverse solver, live NASA/JPL observational catalog proxies, and an interactive Three.js 3D spin-orbit viewport.
 
+## Contents
+
+- [Key Features](#key-features)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+- [Local Installation & Setup](#local-installation--setup)
+- [Usage Guide & Core Workflows](#usage-guide--core-workflows)
+- [Contributing](#contributing)
+
 ---
 
 ## Key Features
@@ -278,7 +287,7 @@ All endpoints are mounted at both root paths and `/api/*` prefixes:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for full details. Key rules:
+See [PRD.md](PRD.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for full architecture specifications and contributor rules. Key guidelines:
 
 1. **Branching**: Never commit or push directly to `main`. Branch from the latest `main` using `feat/issue-<number>-<slug>` or `fix/issue-<number>-<slug>`.
 2. **Pull Requests**: Include `Closes #<number>` in every PR description so GitHub links and closes the corresponding issue on merge.
